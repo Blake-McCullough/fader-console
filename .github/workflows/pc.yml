@@ -1,0 +1,126 @@
+name: PC app build
+
+# Tests the PC app and builds the Windows installer and the Linux binary on every change to it,
+# and is called by the release workflow, which attaches them to the GitHub release.
+on:
+  push:
+    branches: [main]
+    paths: ["pc/**", ".github/workflows/pc.yml"]
+  pull_request:
+    paths: ["pc/**", ".github/workflows/pc.yml"]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      release:
+        description: Build the version in VERSION as a release (otherwise a -dev build)
+        type: boolean
+        default: false
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: pc
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt pytest
+      - run: python -m pytest -q
+
+  linux:
+    needs: test
+    # older Ubuntu = older glibc, so the binary runs on more distros
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        working-directory: pc
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Work out the version
+        run: |
+          version=$(tr -d '[:space:]' < ../VERSION)
+          if [[ "${{ inputs.release }}" != "true" ]]; then version="$version-dev+${GITHUB_SHA::7}"; fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          printf 'VERSION = "%s"\n' "$version" > fader_console/_build_version.py
+
+      - name: Build
+        run: |
+          pip install -r requirements.txt pyinstaller
+          pyinstaller --onefile --name fader-console --hidden-import pystray._xorg fader_console_app.py
+          mkdir -p ../out
+          cp dist/fader-console ../out/fader-console-x86_64
+
+      - name: Smoke test
+        timeout-minutes: 2
+        run: |
+          sudo apt-get install -y -qq xvfb libpulse0 >/dev/null
+          test "$(../out/fader-console-x86_64 --version)" = "$VERSION"
+          xvfb-run -a ../out/fader-console-x86_64 --diagnose diag.txt || true
+          cat diag.txt
+          grep -qxF "fader-console $VERSION" diag.txt
+          ! grep FAILED diag.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pc-linux
+          path: out/*
+
+  windows:
+    needs: test
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: pc
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Work out the version
+        shell: bash
+        run: |
+          version=$(tr -d '[:space:]' < ../VERSION)
+          if [[ "${{ inputs.release }}" != "true" ]]; then version="$version-dev+${GITHUB_SHA::7}"; fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          printf 'VERSION = "%s"\n' "$version" > fader_console/_build_version.py
+
+      - name: Build
+        run: |
+          pip install -r requirements.txt pyinstaller
+          pyinstaller --onedir --windowed --name FaderConsole --icon data/fader-console.ico `
+            --hidden-import pystray._win32 fader_console_app.py
+
+      - name: Smoke test
+        timeout-minutes: 2
+        run: |
+          # windowed build: no console output, so the report goes to a file
+          Start-Process -Wait -FilePath dist\FaderConsole\FaderConsole.exe -ArgumentList '--diagnose', "$PWD\diag.txt"
+          Get-Content diag.txt
+          $first = (Get-Content diag.txt -TotalCount 1)
+          if ($first -ne "fader-console $env:VERSION") { Write-Error "wrong version: $first"; exit 1 }
+          if (Select-String -Path diag.txt -Pattern 'FAILED' -SimpleMatch -Quiet) { exit 1 }
+
+      - name: Build installer
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc "/DAppVersion=$env:VERSION" "/DSourceDir=..\dist\FaderConsole" packaging\fader-console.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          New-Item -ItemType Directory -Force ..\out | Out-Null
+          Copy-Item FaderConsole-Setup-x64.exe ..\out\
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pc-windows
+          path: out/*

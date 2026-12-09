@@ -1,0 +1,77 @@
+name: Release
+
+# Publishes a GitHub release (which the consoles and the PC app update from) whenever the
+# version in VERSION changes on main and no release exists for it yet.
+# Can also be started by hand from the Actions tab.
+on:
+  push:
+    branches: [main]
+    paths: [VERSION]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      publish: ${{ steps.version.outputs.publish }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Work out the version
+        id: version
+        run: |
+          version=$(tr -d '[:space:]' < VERSION)
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::VERSION must look like 1.2.3, not '$version'"
+            exit 1
+          fi
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release v$version already exists, nothing to do."
+            echo "publish=no" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=yes" >> "$GITHUB_OUTPUT"
+          fi
+
+  firmware:
+    needs: version
+    if: needs.version.outputs.publish == 'yes'
+    uses: ./.github/workflows/firmware.yml
+    with:
+      release: true
+
+  pc:
+    needs: version
+    if: needs.version.outputs.publish == 'yes'
+    uses: ./.github/workflows/pc.yml
+    with:
+      release: true
+
+  publish:
+    needs: [version, firmware, pc]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: |
+          for f in *; do sha256sum "$f" > "$f.sha256"; done
+          ls -l
+
+      - name: Publish release
+        run: |
+          gh release create "${{ needs.version.outputs.tag }}" dist/* \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "${{ needs.version.outputs.tag }}" --generate-notes

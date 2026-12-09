@@ -19,3 +19,4 @@ dist/
 .idea/
 .DS_Store
 Thumbs.db
+pc/fader_console/_build_version.py

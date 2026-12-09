@@ -6,7 +6,11 @@ It sits in the system tray and finds the console by itself: **USB first**, then 
 
 ## Install
 
-**Easiest:** download `FaderConsole-windows.exe` or `FaderConsole-linux` from the [latest release](../../../releases/latest) and run it.
+**Windows:** download **FaderConsole-Setup-x64.exe** from the [latest release](https://github.com/Blake-McCullough/fader-console/releases/latest) and run it. It installs for your user only (no admin prompt), can start when you log in, and updates itself from the tray menu.
+
+**Linux:** download **fader-console-x86_64** from the [latest release](https://github.com/Blake-McCullough/fader-console/releases/latest), `chmod +x` it and run it. If it's somewhere you can write to, like `~/.local/bin`, it updates itself without asking for a password. In a system folder, your desktop asks for the admin password.
+
+**Arch:** `cd pc/packaging && makepkg -si` builds a package from the latest code on GitHub. `python-pulsectl` is in the AUR, so install it first, e.g. `paru -S python-pulsectl`.
 
 **From source** (Python 3.10 or newer):
 
@@ -37,7 +41,8 @@ Tray menu:
 - connection (automatic / USB only / Bluetooth only);
 - whether fader 1 is the master volume;
 - start when you log in;
-- open the settings file.
+- open the settings file;
+- **Update to …** when there's a new release, and **Check for updates**.
 
 ### Bluetooth
 
@@ -56,7 +61,8 @@ The app reads it at start-up. After editing, quit and start the app again.
   "hidden": ["system"],
   "names": {"firefox.exe": "Web"},
   "colors": {"spotify.exe": "1DB954"},
-  "buttons": {"5": "previous", "6": "play_pause", "7": "next", "8": "mute_master"}
+  "buttons": {"5": "previous", "6": "play_pause", "7": "next", "8": "mute_master"},
+  "check_updates": true
 }
 ```
 
@@ -64,12 +70,15 @@ The app reads it at start-up. After editing, quit and start the app again.
 - **hidden:** apps never shown.
 - **names:** the name shown on the console, per app.
 - **colors:** the bar and LED colour, per app. By default it's taken from the app's icon.
+- **check_updates:** look for new releases. Set it to `false` to stop.
 - **buttons:** what buttons 5 and up do. Options: `play_pause`, `next`, `previous`, `stop`, `mute_master`, `page_next`, `page_previous`.
 
 `python fader_console_app.py --apps` lists the app keys to use in these settings: `spotify.exe` on Windows, the program name on Linux.
 
 Other options:
 - `--list` looks for consoles on USB and Bluetooth.
+- `--diagnose` checks the install (what loads, audio, serial ports).
+- `--quit` closes the running copy. Only one copy runs at a time.
 - `--usb COM5` or `--ble` force one connection.
 - `-v` logs every message.
 
@@ -86,6 +95,9 @@ The log is `fader-console.log`, next to the settings file.
 | `fader_console/app.py` | Finding the console, reconnecting, keep-alive |
 | `fader_console/icons.py` | Finding app icons and converting them to 64×64 RGB565 |
 | `fader_console/protocol.py` | The text protocol (see `docs/protocol.md`) |
-| `fader_console/tray.py`, `autostart.py`, `media.py` | Tray icon, start at login, media keys |
+| `fader_console/updater.py` | Updates from GitHub releases |
+| `fader_console/tray.py`, `autostart.py`, `media.py`, `instance.py` | Tray icon, start at login, media keys, one copy at a time |
+| `packaging/` | Windows installer (Inno Setup) and Arch PKGBUILD |
+| `data/` | Icon and Linux desktop file |
 
 Tests: `pip install pytest && python -m pytest`

@@ -75,11 +75,13 @@ At power-on the faders run to both ends once to learn their range and direction,
 
 ## Releases and over-the-air updates
 
-Push a tag like `v1.0.0`. GitHub Actions builds the firmware and attaches it to a release:
-- `fader-console-esp32s3.bin` is the one the console downloads;
-- `-full.bin` is for flashing by USB.
+Releases come from the `VERSION` file at the top of the repo (see the main README). Each release includes:
+- `fader-console-esp32s3.bin`: the one the console downloads;
+- `fader-console-esp32s3-full.bin`: for flashing by USB.
 
 Consoles check for a new release 30 s after joining Wi-Fi and then every 6 hours. If automatic updates are on, they install it once nobody has touched the console for 2 minutes. You can also update from **Menu → Check for updates**. Downloads use HTTPS with certificate checking.
+
+Builds from the Arduino IDE report a `-dev` version. They never update by themselves, so a test build isn't replaced two minutes after flashing it, but **Check for updates** still installs the latest release.
 
 ## Building from the command line
 

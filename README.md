@@ -19,24 +19,38 @@ Switch modes from the console's menu (hold the encoder). Wi-Fi and Bluetooth sta
 2. Join the **Fader Console Setup** Wi-Fi and enter your Wi-Fi details. For smart home mode, also enter your Home Assistant address and token.
 3. On the PC, run the app from [pc/](pc/README.md).
 
-## Releases and updates
+## Install the PC app
 
-Push a version tag to release:
+- **Windows 10 / 11:** download **FaderConsole-Setup-x64.exe** from the [latest release](https://github.com/Blake-McCullough/fader-console/releases/latest) and run it. It installs for your user only, so there's no admin prompt.
+- **Linux:** download **fader-console-x86_64** from the [latest release](https://github.com/Blake-McCullough/fader-console/releases/latest), then `chmod +x` it and run it. Keeping it in `~/.local/bin` lets it update itself without a password.
+- **Arch:** `cd pc/packaging && makepkg -si` builds a package from the latest code. Get `python-pulsectl` from the AUR first.
 
-```
-git tag v0.2.0
-git push origin v0.2.0
-```
+More in [pc/README.md](pc/README.md).
 
-GitHub Actions then builds everything and publishes a release with:
-- `fader-console-esp32s3.bin`: the firmware the consoles download;
-- `fader-console-esp32s3-full.bin`: the whole flash image, for a first USB flash at `0x0`;
-- `FaderConsole-windows.exe` and `FaderConsole-linux`: the PC app.
+## Updates
 
-Consoles update over Wi-Fi:
-- They check for a newer release 30 s after connecting, then every 6 hours.
-- An update installs once nobody has touched the console for 2 minutes. Turn this off in the setup page.
-- **Check for updates** in the menu installs straight away.
-- Tags with a dash (e.g. `v0.3.0-beta`) are published as pre-releases, and the consoles ignore them.
+Both halves update themselves from this repository's GitHub releases:
 
-Every push and pull request also compiles the firmware and runs the PC app's tests.
+- **Console:** checks 30 s after joining Wi-Fi, then every 6 hours. It installs an update once nobody has touched it for 2 minutes (this can be turned off on the setup page), or straight away from **Check for updates** in its menu.
+- **PC app:** checks when it starts and every 6 hours.
+  - When there's a new version, the tray menu shows **Update to …**. It downloads the new build and checks it against the release's checksum.
+  - On Windows, it runs the installer silently and the app starts again by itself.
+  - On Linux, it swaps the binary and restarts.
+  - Running from source, it only tells you about the new version: update with `git pull`.
+
+## Releases
+
+Releases are built automatically:
+1. Change the version in [`VERSION`](VERSION).
+2. Push to `main`.
+3. GitHub Actions builds the firmware, the Windows installer and the Linux binary, tests them, and publishes the release `v<version>`.
+
+| File | What it is |
+|---|---|
+| `fader-console-esp32s3.bin` | Firmware the consoles download |
+| `fader-console-esp32s3-full.bin` | Whole flash image, for a first USB flash at `0x0` |
+| `FaderConsole-Setup-x64.exe` | Windows installer |
+| `fader-console-x86_64` | Linux binary |
+| `*.sha256` | Checksums |
+
+Every push that changes `firmware/` or `pc/` also builds those parts, so a broken build shows up straight away.
