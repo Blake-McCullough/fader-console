@@ -45,7 +45,7 @@ Type: filesandordirs; Name: "{app}\_internal"
 
 [Registry]
 ; Same entry the app's "Start when I log in" tray option uses.
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "FaderConsole"; ValueData: """{app}\FaderConsole.exe"""; Flags: uninsdeletevalue; Tasks: startup
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "FaderConsole"; ValueData: """{app}\FaderConsole.exe"" --background"; Flags: uninsdeletevalue; Tasks: startup
 
 [Icons]
 Name: "{autoprograms}\Fader Console"; Filename: "{app}\FaderConsole.exe"
@@ -53,8 +53,8 @@ Name: "{autodesktop}\Fader Console"; Filename: "{app}\FaderConsole.exe"; Tasks: 
 
 [Run]
 Filename: "{app}\FaderConsole.exe"; Description: "Start Fader Console"; Flags: nowait postinstall skipifsilent
-; After an update from inside the app (a silent install), start it again.
-Filename: "{app}\FaderConsole.exe"; Flags: nowait skipifnotsilent
+; After an update from inside the app (a silent install), start it again in the tray.
+Filename: "{app}\FaderConsole.exe"; Parameters: "--background"; Flags: nowait skipifnotsilent
 
 [UninstallRun]
 Filename: "{app}\FaderConsole.exe"; Parameters: "--quit"; Flags: runhidden skipifdoesntexist; RunOnceId: "QuitFaderConsole"

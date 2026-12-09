@@ -30,8 +30,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Qt libraries for the window tests
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libegl1 libxkbcommon0 libfontconfig1 >/dev/null
       - run: pip install -r requirements.txt pytest
       - run: python -m pytest -q
+        env:
+          QT_QPA_PLATFORM: offscreen
 
   linux:
     needs: test
@@ -56,7 +61,7 @@ jobs:
       - name: Build
         run: |
           pip install -r requirements.txt pyinstaller
-          pyinstaller --onefile --name fader-console --hidden-import pystray._xorg fader_console_app.py
+          pyinstaller --onefile --name fader-console fader_console_app.py
           mkdir -p ../out
           cp dist/fader-console ../out/fader-console-x86_64
 
@@ -64,7 +69,7 @@ jobs:
         timeout-minutes: 2
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq xvfb libpulse0 >/dev/null
+          sudo apt-get install -y -qq xvfb libpulse0 libegl1 libxkbcommon0 libfontconfig1 >/dev/null
           test "$(../out/fader-console-x86_64 --version)" = "$VERSION"
           xvfb-run -a ../out/fader-console-x86_64 --diagnose diag.txt || true
           cat diag.txt
@@ -99,8 +104,7 @@ jobs:
       - name: Build
         run: |
           pip install -r requirements.txt pyinstaller
-          pyinstaller --onedir --windowed --name FaderConsole --icon data/fader-console.ico `
-            --hidden-import pystray._win32 fader_console_app.py
+          pyinstaller --onedir --windowed --name FaderConsole --icon data/fader-console.ico fader_console_app.py
 
       - name: Smoke test
         timeout-minutes: 2

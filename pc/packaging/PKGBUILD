@@ -8,8 +8,7 @@ pkgdesc="PC app for the Fader Console: per-app volume on motorised faders"
 arch=('any')
 url="https://github.com/Blake-McCullough/fader-console"
 license=('custom')
-depends=('python' 'python-pillow' 'python-pyserial' 'python-bleak' 'python-pystray'
-         'python-pulsectl' 'python-gobject' 'libayatana-appindicator')
+depends=('python' 'python-pillow' 'python-pyserial' 'python-bleak' 'pyside6' 'python-pulsectl')
 optdepends=('playerctl: media buttons (play/pause, next, previous)'
             'python-cairosvg: app icons that only exist as SVG')
 makedepends=('git' 'python-build' 'python-installer' 'python-setuptools' 'python-wheel')

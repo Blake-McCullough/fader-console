@@ -2,7 +2,7 @@
 
 Motorised 4-fader desk controller with an encoder and 5 screens, built on an ESP32-S3.
 
-- **PC volume mode:** each fader controls an app's volume (Windows / Linux), with app icons on the screens.
+- **PC volume mode:** each fader controls an app's volume (Windows / Linux), with app icons on the screens. In the PC app's settings window you choose what goes on each fader: one app, several apps joined together, a collection like "Games" (whichever game is running), the master volume, or whatever else is playing.
 - **Smart home mode:** each Home Assistant area is a page and each fader dims a light. The faders move by themselves when lights change.
 
 Switch modes from the console's menu (hold the encoder). Wi-Fi and Bluetooth stay connected in both modes, so switching is instant.
