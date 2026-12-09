@@ -39,6 +39,7 @@ class Config:
         "5": "previous", "6": "play_pause", "7": "next", "8": "mute_master"})
 
     poll_interval: float = 0.3          # seconds between reads of the PC's volumes
+    check_updates: bool = True          # look for new releases of this app on GitHub
 
     _path: Path | None = field(default=None, repr=False, compare=False)
 

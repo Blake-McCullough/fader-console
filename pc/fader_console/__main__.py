@@ -5,6 +5,7 @@ import argparse
 import asyncio
 import logging
 import logging.handlers
+import os
 import sys
 
 from . import __version__
@@ -56,6 +57,46 @@ def list_apps() -> None:
     backend.close()
 
 
+def diagnose(path: str | None) -> None:
+    """Report what this build can do; the release builds run it as a smoke test."""
+    import importlib
+    import platform
+
+    lines = [f"fader-console {__version__}",
+             f"python {platform.python_version()} on {platform.platform()}, "
+             f"{'release build' if getattr(sys, 'frozen', False) else 'from source'}",
+             f"settings {config_dir() / 'config.json'}"]
+    mods = ["PIL", "serial", "serial.tools.list_ports", "bleak", "pystray"]
+    mods += ["comtypes", "pycaw.pycaw", "psutil"] if sys.platform.startswith("win") else ["pulsectl"]
+    for name in mods:
+        try:
+            m = importlib.import_module(name)
+            extra = f" ({m.Icon.__module__})" if name == "pystray" else ""
+            lines.append(f"module {name}: ok{extra}")
+        except Exception as e:
+            lines.append(f"module {name}: FAILED {type(e).__name__}: {e}")
+    try:
+        from .audio import get_backend
+        backend = get_backend()
+        sessions = backend.sessions()
+        backend.close()
+        lines.append(f"audio: {len(sessions)} channels: " + ", ".join(s.key for s in sessions))
+    except Exception as e:
+        lines.append(f"audio: unavailable ({type(e).__name__}: {e})")
+    try:
+        from serial.tools import list_ports
+        ports = [f"{p.device} [{p.vid or 0:04X}:{p.pid or 0:04X}] {p.description}" for p in list_ports.comports()]
+        lines.append("serial ports: " + ("; ".join(ports) or "none"))
+    except Exception as e:
+        lines.append(f"serial ports: FAILED {e}")
+    text = "\n".join(lines) + "\n"
+    if sys.stdout is not None:
+        sys.stdout.write(text)
+    if path:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="fader-console", description="Fader Console PC app")
     ap.add_argument("--version", action="version", version=__version__)
@@ -65,8 +106,17 @@ def main(argv: list[str] | None = None) -> int:
     link.add_argument("--ble", nargs="?", const="", metavar="ADDRESS", help="use Bluetooth only")
     ap.add_argument("--list", action="store_true", help="look for consoles and exit")
     ap.add_argument("--apps", action="store_true", help="list audio apps and their keys (for the settings file)")
+    ap.add_argument("--diagnose", nargs="?", const="", metavar="FILE", help="check this install and exit")
+    ap.add_argument("--quit", action="store_true", help="close the running copy of the app")
     ap.add_argument("-v", "--verbose", action="store_true", help="log every message")
     args = ap.parse_args(argv)
+
+    if args.quit:
+        from .instance import send_quit
+        return 0 if send_quit() else 1
+    if args.diagnose is not None:
+        diagnose(args.diagnose or None)
+        return 0
 
     setup_logging(args.verbose)
     if args.list:
@@ -74,6 +124,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.apps:
         list_apps()
+        return 0
+
+    from .instance import Instance
+    lock = Instance()
+    if not lock.acquire(wait=10 if os.environ.pop("FADER_CONSOLE_RESTARTED", "") else 0):
+        logging.getLogger(__name__).info("Fader Console is already running")
         return 0
 
     cfg = Config.load()
@@ -85,25 +141,30 @@ def main(argv: list[str] | None = None) -> int:
         cfg.ble_address = args.ble or cfg.ble_address
 
     from .app import App
+    from .updater import Updater, restart
     app = App(cfg)
-    logging.getLogger(__name__).info("Fader Console app %s, settings in %s", __version__, cfg.path)
+    log = logging.getLogger(__name__)
+    log.info("Fader Console app %s, settings in %s", __version__, cfg.path)
+    lock.serve(on_quit=app.request_quit)
+    updates = Updater(enabled=lambda: cfg.check_updates)
+    updates.start()
 
-    if not args.no_tray:
-        from .tray import run_tray
-        thread = app.run_in_thread()
-        if run_tray(app):
-            thread.join(timeout=3)
-            return 0
-        try:
-            thread.join()
-        except KeyboardInterrupt:
-            app.stop()
-            thread.join(timeout=3)
-        return 0
+    thread = app.run_in_thread()
     try:
-        asyncio.run(app.run())
+        shown = False
+        if not args.no_tray:
+            from .tray import run_tray
+            shown = run_tray(app, updates)
+        if not shown:
+            while thread.is_alive():
+                thread.join(0.5)
     except KeyboardInterrupt:
-        pass
+        app.request_quit()
+    thread.join(timeout=5)
+    lock.release()
+    if app.restart_after_quit:
+        log.info("starting the updated version")
+        restart()
     return 0
 
 

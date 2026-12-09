@@ -34,6 +34,8 @@ class App:
         self._stop: asyncio.Event | None = None
         self._kick: asyncio.Event | None = None
         self._last_rx = 0.0
+        self.quit_listeners: list[Callable[[], None]] = []
+        self.restart_after_quit = False
 
     # ------------------------------------------------------------ status
 
@@ -65,6 +67,16 @@ class App:
     def stop(self) -> None:
         if self._loop and self._stop:
             self._loop.call_soon_threadsafe(self._stop.set)
+
+    def request_quit(self, restart: bool = False) -> None:
+        """Quit the whole app (tray included), from any thread."""
+        self.restart_after_quit = self.restart_after_quit or restart
+        self.stop()
+        for cb in list(self.quit_listeners):
+            try:
+                cb()
+            except Exception:
+                pass
 
     def run_in_thread(self) -> threading.Thread:
         t = threading.Thread(target=lambda: asyncio.run(self.run()), name="fader-console", daemon=True)
