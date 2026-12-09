@@ -1,9 +1,18 @@
 """Linux: PulseAudio / PipeWire (through pipewire-pulse) using pulsectl."""
 from __future__ import annotations
 
+import os
+
 import pulsectl
 
 from .base import MASTER, AudioBackend, Session
+
+
+def _exe_path(pid) -> str | None:
+    try:
+        return os.readlink(f"/proc/{int(pid)}/exe")
+    except (TypeError, ValueError, OSError):
+        return None
 
 
 class LinuxAudio(AudioBackend):
@@ -49,7 +58,8 @@ class LinuxAudio(AudioBackend):
             groups.setdefault(key, []).append(si)
             if key not in info:
                 icon = props.get("application.icon_name") or binary or None
-                info[key] = Session(key, app, p.volume_get_all_chans(si), bool(si.mute), icon)
+                info[key] = Session(key, app, p.volume_get_all_chans(si), bool(si.mute), icon,
+                                    _exe_path(props.get("application.process.id")))
         self._groups = groups
         out.extend(info.values())
         return out

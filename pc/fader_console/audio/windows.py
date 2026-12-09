@@ -63,7 +63,7 @@ class WindowsAudio(AudioBackend):
                     key, name, path = "system", "System", None
                 groups.setdefault(key, []).append(vol)
                 if key not in info:
-                    info[key] = Session(key, name, float(vol.GetMasterVolume()), bool(vol.GetMute()), path)
+                    info[key] = Session(key, name, float(vol.GetMasterVolume()), bool(vol.GetMute()), path, path)
             except Exception:
                 continue
         self._groups = groups

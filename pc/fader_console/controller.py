@@ -1,27 +1,29 @@
 """Keeps the console's faders and the PC's volumes in step.
 
 The controller knows nothing about USB or Bluetooth: it gets lines from the console through
-`handle_line()` and talks back through the `send` coroutine it's given.
+`handle_line()` and talks back through the `send` coroutine it's given. What each fader controls
+comes from `layout.resolve()`.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
-import math
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Awaitable, Callable
 
 from . import media, protocol
 from .audio import MASTER, AudioBackend, Session
 from .config import Config
 from .icons import IconStore, fallback_color
+from .layout import Page, Resolved, resolve
 
 log = logging.getLogger(__name__)
 
 N = protocol.NUM_FADERS
 HAND_HOLD = 1.0      # s: after a hand move, don't push the PC's value back to that fader
+MASTER_COLOR = 0x3DA5FF
 
 
 class AudioRunner:
@@ -52,15 +54,29 @@ class AudioRunner:
 
 
 @dataclass
-class Slot:
-    key: str | None = None
+class Sent:
+    """What the console was last told about one fader."""
+    ident: str = ""
     name: str = ""
     icon: str | None = None
     volume: int = -1
     muted: bool | None = None
+    idle: bool = False
+    note: str = ""
     color: int | None = None
     cleared: bool = False
     hand_until: float = 0.0
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    """Read-only state for the settings window (built on the engine thread, read on the UI thread)."""
+    sessions: dict[str, Session] = field(default_factory=dict)
+    pages: list[Page] = field(default_factory=list)
+    page: int = 0
+    console_version: str | None = None
+    mode: str = "pc"
+    attached: bool = False
 
 
 class Controller:
@@ -73,27 +89,30 @@ class Controller:
         self._send = send
         self.on_status = on_status or (lambda: None)
         self.sessions: dict[str, Session] = {}
-        self.order: list[str] = []
-        self._first_seen: dict[str, int] = {}
+        self.first_seen: dict[str, int] = {}
+        self.appeared: dict[str, float] = {}
+        self.pages: list[Page] = []
         self.page = 0
-        self.slots = [Slot() for _ in range(N)]
+        self.sent = [Sent() for _ in range(N)]
         self._page_text: str | None = None
         self.mode = "pc"
         self.console_version: str | None = None
         self._icon_jobs: set[str] = set()
         self._audio_error = ""
+        self.snapshot = Snapshot()
 
     # ------------------------------------------------------------ connection
 
     def attach(self, send: Callable[[str], Awaitable[None]]) -> None:
         """New connection: everything gets sent again."""
         self._send = send
-        self.slots = [Slot() for _ in range(N)]
+        self.sent = [Sent() for _ in range(N)]
         self._page_text = None
         self.console_version = None
 
     def detach(self) -> None:
         self._send = None
+        self._snap()
 
     async def send(self, line: str) -> None:
         if self._send is not None:
@@ -103,7 +122,7 @@ class Controller:
     # ------------------------------------------------------------ PC side
 
     async def refresh(self) -> None:
-        """Read the PC's volumes and update the console where something changed."""
+        """Read the PC's volumes, work out the faders and update the console where something changed."""
         try:
             sessions = await self.audio.call(lambda b: b.sessions())
         except Exception as e:
@@ -114,106 +133,127 @@ class Controller:
                 log.warning("%s", msg)
             return
         self._audio_error = ""
-        self._set_sessions(sessions)
-        await self._sync()
+        self.set_sessions(sessions)
+        await self.sync()
 
-    def _set_sessions(self, sessions: list[Session]) -> None:
+    def set_sessions(self, sessions: list[Session]) -> None:
+        now = time.monotonic()
+        current = {s.key: s for s in sessions}
+        for k in current:
+            if k not in self.sessions:
+                self.appeared[k] = now          # (re)started: newest for collections
+            self.first_seen.setdefault(k, len(self.first_seen))
+        self.sessions = current
+        self._remember(sessions)
+
+    def _remember(self, sessions: list[Session]) -> None:
+        """Keep a list of every app seen, so it can be put on a fader while it isn't running."""
         cfg = self.config
-        hidden = {h.lower() for h in cfg.hidden}
-        self.sessions = {s.key: s for s in sessions if s.key not in hidden}
-        if not cfg.show_master:
-            self.sessions.pop(MASTER, None)
-        for k in self.sessions:
-            self._first_seen.setdefault(k, len(self._first_seen))
-        pinned = [p.lower() for p in cfg.pinned]
-        head = [MASTER] if MASTER in self.sessions else []
-        head += [p for p in pinned if p in self.sessions and p != MASTER]
-        rest = sorted((k for k in self.sessions if k not in head), key=self._first_seen.__getitem__)
-        self.order = head + rest
+        known = cfg.known_apps
+        changed = {}
+        for s in sessions:
+            if s.key == MASTER:
+                continue
+            info = {"name": s.name, "path": s.path or "", "icon": s.icon_source or ""}
+            old = known.get(s.key)
+            if old is None or any(info[k] and info[k] != old.get(k) for k in info):
+                changed[s.key] = {**(old or {}), **{k: v for k, v in info.items() if v}}
+        if changed:
+            cfg.known_apps = {**known, **changed}
+            cfg.save()
 
-    @property
-    def pages(self) -> int:
-        return max(1, math.ceil(len(self.order) / N))
+    def _resolve(self) -> None:
+        self.pages = resolve(self.config, self.sessions, self.first_seen, self.appeared)
+        self.page = max(0, min(self.page, len(self.pages) - 1))
 
-    def _name(self, s: Session) -> str:
-        return self.config.names.get(s.key, s.name)
+    def _snap(self) -> None:
+        self.snapshot = Snapshot(dict(self.sessions), list(self.pages), self.page, self.console_version,
+                                 self.mode, self._send is not None)
 
-    def _color(self, key: str) -> int:
-        custom = self.config.colors.get(key)
-        if custom:
-            try:
-                return int(custom.lstrip("#"), 16)
-            except ValueError:
-                pass
-        if key == MASTER:
-            return 0x3DA5FF
-        info = self.icons.get(key)
+    def _color(self, r: Resolved) -> int:
+        for c in (r.color, self.config.colors.get(r.icon_key or "", "")):
+            if c:
+                try:
+                    return int(c.lstrip("#"), 16) & 0xFFFFFF
+                except ValueError:
+                    pass
+        if r.slot_type == "master":
+            return MASTER_COLOR
+        info = self.icons.get(r.icon_key) if r.icon_key else None
         if info and info.color is not None:
             return info.color
-        return fallback_color(key)
+        return fallback_color(r.group_id or r.icon_key or r.name)
 
-    def _want_icon(self, s: Session) -> None:
-        """Start looking for an app's icon in the background; the channel is re-sent when found."""
-        if s.key == MASTER or self.icons.known(s.key) or s.key in self._icon_jobs:
+    def want_icon(self, key: str | None) -> None:
+        """Start looking for an app's icon in the background; the faders are updated when found."""
+        if not key or key == MASTER or self.icons.known(key) or key in self._icon_jobs:
             return
-        self._icon_jobs.add(s.key)
+        s = self.sessions.get(key)
+        source = (s.icon_source if s else None) or (self.config.known_apps.get(key) or {}).get("icon") \
+            or (self.config.known_apps.get(key) or {}).get("path") or None
+        self._icon_jobs.add(key)
 
         async def job():
             try:
-                await asyncio.get_running_loop().run_in_executor(None, self.icons.load, s.key, s.icon_source)
+                await asyncio.get_running_loop().run_in_executor(None, self.icons.load, key, source)
             finally:
-                self._icon_jobs.discard(s.key)
-            await self._sync()
+                self._icon_jobs.discard(key)
+            await self.sync()
         asyncio.get_running_loop().create_task(job())
 
-    async def _sync(self) -> None:
+    @property
+    def visible(self) -> list[Resolved | None]:
+        return self.pages[self.page].faders if self.pages else [None] * N
+
+    async def sync(self) -> None:
+        self._resolve()
+        for p in self.pages:
+            for r in p.faders:
+                if r is not None:
+                    self.want_icon(r.icon_key)
+        self._snap()
         if self._send is None:
             return
-        self.page = min(self.page, self.pages - 1)
-        first = self.page * N
-        visible = self.order[first:first + N]
-        total = len(self.order)
-        title = "Volume"
-        sub = f"{first + 1}-{first + len(visible)} of {total}" if total else "no apps playing"
-        if self.pages > 1:
-            sub += f", page {self.page + 1}/{self.pages}"
-        text = protocol.page(title, sub)
+        page = self.pages[self.page]
+        sub = f"page {self.page + 1} of {len(self.pages)}" if len(self.pages) > 1 else ""
+        text = protocol.page(page.name, sub)
         if text != self._page_text:
             self._page_text = text
             await self.send(text)
 
         now = time.monotonic()
-        for i in range(N):
+        for i, r in enumerate(page.faders):
             n = i + 1
-            slot = self.slots[i]
-            key = visible[i] if i < len(visible) else None
-            if key is None:
-                if not slot.cleared:
-                    self.slots[i] = Slot(cleared=True)
+            old = self.sent[i]
+            if r is None:
+                if not old.cleared:
+                    self.sent[i] = Sent(cleared=True)
                     await self.send(protocol.clear(n))
                 continue
-            s = self.sessions[key]
-            self._want_icon(s)
-            info = self.icons.get(key)
+            info = self.icons.get(r.icon_key) if r.icon_key else None
             icon = info.id if info else None
-            vol = max(0, min(100, round(s.volume * 100)))
-            name = self._name(s)
-            if slot.key != key or slot.name != name or slot.icon != icon:
-                hand = slot.hand_until if slot.key == key else 0.0
-                if slot.key == key and now < hand:
-                    vol = slot.volume          # keep the hand-set value while it settles
-                self.slots[i] = slot = Slot(key, name, icon, vol, s.muted, None, False, hand)
-                await self.send(protocol.channel(n, icon, vol, s.muted, name))
+            vol = max(0, min(100, round(r.volume * 100)))
+            ident = r.ident()
+            same = old.ident == ident
+            hand = old.hand_until if same else 0.0
+            if same and now < hand:
+                vol = old.volume                    # keep the hand-set value while it settles
+            if not same or old.name != r.name or old.icon != icon or old.idle != r.idle:
+                self.sent[i] = old = Sent(ident, r.name, icon, vol, r.muted, r.idle, "", None, False, hand)
+                await self.send(protocol.channel(n, icon, None if r.idle else vol, r.muted, r.name))
             else:
-                if vol != slot.volume and now >= slot.hand_until:
-                    slot.volume = vol
+                if not r.idle and vol != old.volume and now >= old.hand_until:
+                    old.volume = vol
                     await self.send(protocol.volume(n, vol))
-                if s.muted != slot.muted:
-                    slot.muted = s.muted
-                    await self.send(protocol.mute(n, s.muted))
-            color = self._color(key)
-            if color != slot.color:
-                slot.color = color
+                if r.muted != old.muted:
+                    old.muted = r.muted
+                    await self.send(protocol.mute(n, r.muted))
+            if r.note != old.note:
+                old.note = r.note
+                await self.send(protocol.note(n, r.note))
+            color = self._color(r)
+            if color != old.color:
+                old.color = color
                 await self.send(protocol.color(n, color))
 
     # ------------------------------------------------------------ console side
@@ -226,16 +266,18 @@ class Controller:
         k = msg.kind
         if k == "HELLO" and msg.args and msg.args[0] == "FaderConsole":
             self.console_version = msg.args[1] if len(msg.args) > 1 else "?"
+            self._snap()
             self.on_status()
         elif k == "MODE" and msg.args:
             self.mode = msg.args[0]
+            self._snap()
             self.on_status()
         elif k == "FADER":
             await self._fader(msg.int_arg(0), msg.int_arg(1))
         elif k == "ENC":
             await self.turn_page(msg.int_arg(0))
         elif k == "ENCBTN":
-            await self.toggle_mute(MASTER)
+            await self.toggle_mute([MASTER])
         elif k == "BTN":
             if msg.int_arg(1) == 1:
                 await self._button(msg.int_arg(0))
@@ -247,45 +289,83 @@ class Controller:
     async def _fader(self, n: int, value: int) -> None:
         if not 1 <= n <= N:
             return
-        slot = self.slots[n - 1]
-        if slot.key is None:
+        r = self.visible[n - 1]
+        if r is None or r.idle:
             return
         value = max(0, min(100, value))
-        slot.volume = value
-        slot.hand_until = time.monotonic() + HAND_HOLD
-        key = slot.key
+        sent = self.sent[n - 1]
+        sent.volume = value
+        sent.hand_until = time.monotonic() + HAND_HOLD
+        keys = list(r.keys)
+        for key in keys:
+            if key in self.sessions:
+                self.sessions[key].volume = value / 100
+
+        def apply(b):
+            for key in keys:
+                b.set_volume(key, value / 100)
         try:
-            await self.audio.call(lambda b: b.set_volume(key, value / 100))
+            await self.audio.call(apply)
         except Exception as e:
             log.warning("set volume failed: %s", e)
 
-    async def turn_page(self, steps: int) -> None:
-        if not steps:
+    async def set_from_window(self, page: int, fader: int, value: int) -> None:
+        """The fader was dragged in the settings window: set the volume (the motor fader follows)."""
+        if not (0 <= page < len(self.pages)) or not (0 <= fader < N):
             return
-        new = max(0, min(self.pages - 1, self.page + steps))
+        r = self.pages[page].faders[fader]
+        if r is None or r.idle:
+            return
+        value = max(0, min(100, value))
+        keys = [k for k in r.keys if k in self.sessions]
+        for k in keys:
+            self.sessions[k].volume = value / 100
+
+        def apply(b):
+            for k in keys:
+                b.set_volume(k, value / 100)
+        try:
+            await self.audio.call(apply)
+        except Exception as e:
+            log.warning("set volume failed: %s", e)
+        await self.sync()
+
+    async def turn_page(self, steps: int) -> None:
+        if steps:
+            await self.go_to_page(self.page + steps)
+
+    async def go_to_page(self, index: int) -> None:
+        new = max(0, min(len(self.pages) - 1, index))
         if new != self.page:
             self.page = new
-            await self._sync()
+            await self.sync()
 
-    async def toggle_mute(self, key: str | None) -> None:
-        s = self.sessions.get(key) if key else None
-        if s is None:
+    async def toggle_mute(self, keys: list[str]) -> None:
+        found = [self.sessions[k] for k in keys if k in self.sessions]
+        if not found:
             return
-        muted = not s.muted
-        s.muted = muted
+        muted = not all(s.muted for s in found)
+        for s in found:
+            s.muted = muted
+
+        def apply(b):
+            for s in found:
+                b.set_mute(s.key, muted)
         try:
-            await self.audio.call(lambda b: b.set_mute(key, muted))
+            await self.audio.call(apply)
         except Exception as e:
             log.warning("mute failed: %s", e)
-        await self._sync()
+        await self.sync()
 
     async def _button(self, n: int) -> None:
         if 1 <= n <= N:
-            await self.toggle_mute(self.slots[n - 1].key)
+            r = self.visible[n - 1]
+            if r is not None:
+                await self.toggle_mute(r.keys)
             return
         action = self.config.buttons.get(str(n), "")
         if action == "mute_master":
-            await self.toggle_mute(MASTER)
+            await self.toggle_mute([MASTER])
         elif action == "page_next":
             await self.turn_page(1)
         elif action == "page_previous":

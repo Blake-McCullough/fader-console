@@ -13,6 +13,7 @@ class Session:
     volume: float                # 0.0 .. 1.0
     muted: bool
     icon_source: str | None = None   # exe path (Windows) / icon name or binary (Linux)
+    path: str | None = None          # the program's file, used to spot games by their folder
     extra: dict = field(default_factory=dict)
 
 

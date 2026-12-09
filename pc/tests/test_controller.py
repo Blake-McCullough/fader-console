@@ -12,10 +12,14 @@ from fader_console.icons import IconStore
 
 class FakeAudio(AudioBackend):
     def __init__(self, apps):
-        self.items = {k: Session(k, name, vol, False) for k, name, vol in apps}
+        self.items = {}
+        for a in apps:
+            key, name, vol = a[:3]
+            path = a[3] if len(a) > 3 else None
+            self.items[key] = Session(key, name, vol, False, None, path)
 
     def sessions(self):
-        return [Session(s.key, s.name, s.volume, s.muted) for s in self.items.values()]
+        return [Session(s.key, s.name, s.volume, s.muted, None, s.path) for s in self.items.values()]
 
     def set_volume(self, key, volume):
         self.items[key].volume = volume
@@ -56,7 +60,7 @@ def test_first_page_sent():
     async def go():
         c, fake, sent = make()
         await c.refresh()
-        assert sent[0] == "PAGE Volume|1-4 of 6, page 1/2"
+        assert sent[0] == "PAGE Main|page 1 of 2"
         assert lines(sent, "CH") == ["CH 1 - 50 0 Master", "CH 2 - 80 0 Spotify",
                                      "CH 3 - 30 0 Discord", "CH 4 - 100 0 Chrome"]
         assert len(lines(sent, "COLOR")) == 4
@@ -72,6 +76,7 @@ def test_encoder_pages_and_clears_unused_faders():
         await c.refresh()
         sent.clear()
         await c.handle_line("ENC 1")
+        assert sent[0] == "PAGE More apps|page 2 of 2"
         assert lines(sent, "CH") == ["CH 1 - 60 0 Game", "CH 2 - 20 0 Obs64"]
         assert lines(sent, "CLR") == ["CLR 3", "CLR 4"]
         sent.clear()
@@ -108,7 +113,7 @@ def test_pc_change_moves_fader_but_not_right_after_hand_move():
         sent.clear()
         await c.refresh()
         assert lines(sent, "VOL") == []            # still within the hand-move hold
-        c.slots[2].hand_until = time.monotonic() - 1
+        c.sent[2].hand_until = time.monotonic() - 1
         await c.refresh()
         assert lines(sent, "VOL") == ["VOL 3 70"]
     run(go())
@@ -130,25 +135,46 @@ def test_buttons_mute_and_encoder_click_mutes_master():
     run(go())
 
 
-def test_hidden_pinned_and_no_master():
+def test_joined_fader_moves_and_mutes_every_member():
     async def go():
-        c, fake, sent = make(show_master=False, hidden=["discord.exe"], pinned=["obs64.exe"])
+        c, fake, sent = make(
+            pages=[{"name": "Chat", "faders": [{"type": "joined", "id": "j1"}, {"type": "empty"},
+                                               {"type": "empty"}, {"type": "empty"}]}],
+            joined=[{"id": "j1", "name": "Voice", "apps": ["discord.exe", "chrome.exe"], "color": "FF0000"}],
+            extra_pages=False)
         await c.refresh()
-        assert lines(sent, "CH") == ["CH 1 - 20 0 Obs64", "CH 2 - 80 0 Spotify",
-                                     "CH 3 - 100 0 Chrome", "CH 4 - 60 0 Game"]
+        assert lines(sent, "CH") == ["CH 1 - 100 0 Voice"]
+        assert "COLOR 1 FF0000" in sent
+        await c.handle_line("FADER 1 35")
+        assert fake.items["discord.exe"].volume == pytest.approx(0.35)
+        assert fake.items["chrome.exe"].volume == pytest.approx(0.35)
+        await c.handle_line("BTN 1 1")
+        assert fake.items["discord.exe"].muted and fake.items["chrome.exe"].muted
+        assert fake.items["spotify.exe"].muted is False
     run(go())
 
 
-def test_app_closing_shifts_list_and_clears():
+def test_collection_waits_then_picks_up_a_game():
     async def go():
-        c, fake, sent = make(apps=APPS[:3])
+        game_path = "C:/Games/steamapps/common/Cool/cool.exe"
+        c, fake, sent = make(
+            apps=APPS[:3],
+            pages=[{"name": "Play", "faders": [{"type": "collection", "id": "games"}, {"type": "auto"},
+                                               {"type": "empty"}, {"type": "empty"}]}])
         await c.refresh()
-        assert lines(sent, "CLR") == ["CLR 4"]
+        assert lines(sent, "CH")[0] == "CH 1 - - 0 Games"          # nothing running: idle, fader stays put
+        assert "NOTE 1 none running" in sent
         sent.clear()
-        del fake.items["spotify.exe"]
+        await c.handle_line("FADER 1 70")                           # ignored while idle
+        assert lines(sent, "VOL") == []
+
+        fake.items["cool.exe"] = Session("cool.exe", "Cool", 0.45, False, None, game_path)
+        c.icons.add_image("cool.exe", None)
         await c.refresh()
-        assert lines(sent, "CH") == ["CH 2 - 30 0 Discord"]
-        assert lines(sent, "CLR") == ["CLR 3"]
+        assert lines(sent, "CH")[0] == "CH 1 - 45 0 Cool"
+        assert "NOTE 1 Games" in sent
+        await c.handle_line("FADER 1 20")
+        assert fake.items["cool.exe"].volume == pytest.approx(0.2)
     run(go())
 
 
@@ -167,10 +193,13 @@ def test_needicon_gets_pixels():
     run(go())
 
 
-def test_reattach_resends_everything():
+def test_reattach_resends_everything_and_snapshot_without_console():
     async def go():
         c, fake, sent = make()
+        c.detach()
         await c.refresh()
+        snap = c.snapshot
+        assert not snap.attached and snap.pages[0].faders[1].name == "Spotify"
         sent2 = []
 
         async def send2(line):
@@ -178,6 +207,15 @@ def test_reattach_resends_everything():
         c.attach(send2)
         await c.refresh()
         assert len(lines(sent2, "CH")) == 4 and sent2[0].startswith("PAGE")
+    run(go())
+
+
+def test_new_apps_are_remembered():
+    async def go():
+        c, fake, sent = make(apps=APPS[:2])
+        await c.refresh()
+        assert c.config.known_apps["spotify.exe"]["name"] == "Spotify"
+        assert MASTER not in c.config.known_apps
     run(go())
 
 

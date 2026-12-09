@@ -78,6 +78,15 @@ class App:
             except Exception:
                 pass
 
+    def call(self, coro_fn) -> None:
+        """Run `await coro_fn()` on the engine thread (from the settings window)."""
+        if self._loop and not self._loop.is_closed():
+            self._loop.call_soon_threadsafe(lambda: asyncio.ensure_future(coro_fn()))
+
+    def request_icon(self, key: str) -> None:
+        if self._loop and not self._loop.is_closed():
+            self._loop.call_soon_threadsafe(self.controller.want_icon, key)
+
     def run_in_thread(self) -> threading.Thread:
         t = threading.Thread(target=lambda: asyncio.run(self.run()), name="fader-console", daemon=True)
         t.start()
@@ -89,6 +98,7 @@ class App:
         self._loop = asyncio.get_running_loop()
         self._stop = asyncio.Event()
         self._kick = asyncio.Event()
+        poller = asyncio.ensure_future(self._poller())    # runs connected or not, for the settings window
         try:
             while not self._stop.is_set():
                 self._kick.clear()
@@ -101,6 +111,8 @@ class App:
                     self._set_status("Console disconnected, looking again…")
                     await self._wait(1.0)
         finally:
+            poller.cancel()
+            await asyncio.gather(poller, return_exceptions=True)
             self.audio.close()
 
     async def _wait(self, seconds: float) -> None:
@@ -155,11 +167,12 @@ class App:
         self._last_rx = time.monotonic()
         self._set_status(f"Connected over {t.description}")
         tasks = [asyncio.ensure_future(c) for c in
-                 (self._reader(t), self._poller(), self._pinger(t), self._stop.wait(), self._kick.wait())]
+                 (self._reader(t), self._pinger(t), self._stop.wait(), self._kick.wait())]
         if t.kind == "ble" and self.config.transport == "auto":
             tasks.append(asyncio.ensure_future(self._usb_watch()))
         try:
             await t.send(protocol.hello(__version__))
+            await self.controller.sync()
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for d in done:
                 if not d.cancelled() and d.exception() and not isinstance(d.exception(), ConnectionError):
@@ -182,7 +195,10 @@ class App:
 
     async def _poller(self) -> None:
         while True:
-            await self.controller.refresh()
+            try:
+                await self.controller.refresh()
+            except Exception:
+                log.exception("refresh failed")
             await asyncio.sleep(max(0.05, float(self.config.poll_interval)))
 
     async def _pinger(self, t: Transport) -> None:

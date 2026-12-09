@@ -46,3 +46,10 @@ def test_parse():
     assert m.int_arg(5, -1) == -1
     assert protocol.parse("   ") is None
     assert protocol.parse("enc -2").kind == "ENC"
+
+
+def test_idle_channel_and_note():
+    assert protocol.channel(1, "abc", None, False, "Games") == "CH 1 abc - 0 Games"
+    assert protocol.note(2, "none running") == "NOTE 2 none running"
+    assert protocol.note(3, "") == "NOTE 3"
+    assert len(protocol.note(1, "x" * 40)) == len("NOTE 1 ") + 13

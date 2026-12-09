@@ -236,6 +236,7 @@ class IconInfo:
     id: str
     pixels: bytes       # 64x64 RGB565 little-endian
     color: int | None   # accent taken from the icon
+    image: Image.Image | None = None    # up to 64x64 RGBA, for the settings window
 
 
 class IconStore:
@@ -259,7 +260,9 @@ class IconStore:
         info = None
         if img is not None:
             try:
-                info = IconInfo(icon_id(key), to_rgb565(img), accent_color(img))
+                thumb = img.convert("RGBA")
+                thumb.thumbnail((SIZE, SIZE), Image.LANCZOS)
+                info = IconInfo(icon_id(key), to_rgb565(img), accent_color(img), thumb)
                 self._by_id[info.id] = info
             except Exception as e:
                 log.debug("icon for %s failed: %s", key, e)

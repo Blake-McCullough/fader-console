@@ -33,8 +33,14 @@ def page(title: str, subtitle: str = "") -> str:
     return f"PAGE {_clean(title)}|{_clean(subtitle)}"
 
 
-def channel(n: int, icon_id: str | None, volume: int, muted: bool, name: str) -> str:
-    return f"CH {n} {icon_id or '-'} {int(volume)} {1 if muted else 0} {_clean(name) or '?'}"
+def channel(n: int, icon_id: str | None, volume: int | None, muted: bool, name: str) -> str:
+    """volume None: the fader is set up but has nothing to control right now (it stays where it is)."""
+    vol = "-" if volume is None else str(int(volume))
+    return f"CH {n} {icon_id or '-'} {vol} {1 if muted else 0} {_clean(name) or '?'}"
+
+
+def note(n: int, text: str) -> str:
+    return f"NOTE {n} {_clean(text)[:13]}".rstrip()
 
 
 def clear(n: int) -> str:
