@@ -190,9 +190,10 @@ def install(path: Path, info: UpdateInfo) -> str:
 def restart() -> None:
     """Start the (new) program again. Call after this one has let go of the console."""
     args = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, "-m", "fader_console"]
+    extra = [a for a in sys.argv[1:] if a != "--background"] + ["--background"]
     env = _clean_env()
     env["FADER_CONSOLE_RESTARTED"] = "1"           # the new copy waits for this one to let go
-    subprocess.Popen(args + sys.argv[1:], env=env, start_new_session=True, close_fds=True)
+    subprocess.Popen(args + extra, env=env, start_new_session=True, close_fds=True)
 
 
 class Updater:

@@ -24,6 +24,7 @@ def _address():
 class Instance:
     def __init__(self) -> None:
         self._sock: socket.socket | None = None
+        self.on_show: Callable[[], None] | None = None     # another copy was started: show the window
 
     def acquire(self, wait: float = 0.0) -> bool:
         """Take the lock. `wait`: keep trying this long (used when restarting after an update)."""
@@ -64,6 +65,8 @@ class Instance:
                     if msg == b"quit":
                         log.info("asked to quit")
                         on_quit()
+                    elif msg == b"show" and self.on_show:
+                        self.on_show()
         threading.Thread(target=loop, name="instance", daemon=True).start()
 
     def release(self) -> None:
@@ -79,14 +82,23 @@ class Instance:
                 pass
 
 
-def send_quit() -> bool:
-    """Ask a running copy to quit. True if one was running."""
+def _send(word: bytes) -> bool:
     family, addr = _address()
     try:
         with socket.socket(family, socket.SOCK_STREAM) as s:
             s.settimeout(2)
             s.connect(addr)
-            s.sendall(b"quit\n")
+            s.sendall(word + b"\n")
         return True
     except OSError:
         return False
+
+
+def send_quit() -> bool:
+    """Ask a running copy to quit. True if one was running."""
+    return _send(b"quit")
+
+
+def send_show() -> bool:
+    """Ask a running copy to open its window."""
+    return _send(b"show")

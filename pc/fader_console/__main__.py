@@ -66,13 +66,12 @@ def diagnose(path: str | None) -> None:
              f"python {platform.python_version()} on {platform.platform()}, "
              f"{'release build' if getattr(sys, 'frozen', False) else 'from source'}",
              f"settings {config_dir() / 'config.json'}"]
-    mods = ["PIL", "serial", "serial.tools.list_ports", "bleak", "pystray"]
+    mods = ["PIL", "serial", "serial.tools.list_ports", "bleak", "PySide6.QtWidgets"]
     mods += ["comtypes", "pycaw.pycaw", "psutil"] if sys.platform.startswith("win") else ["pulsectl"]
     for name in mods:
         try:
-            m = importlib.import_module(name)
-            extra = f" ({m.Icon.__module__})" if name == "pystray" else ""
-            lines.append(f"module {name}: ok{extra}")
+            importlib.import_module(name)
+            lines.append(f"module {name}: ok")
         except Exception as e:
             lines.append(f"module {name}: FAILED {type(e).__name__}: {e}")
     try:
@@ -100,12 +99,14 @@ def diagnose(path: str | None) -> None:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="fader-console", description="Fader Console PC app")
     ap.add_argument("--version", action="version", version=__version__)
-    ap.add_argument("--no-tray", action="store_true", help="run in the terminal, without a tray icon")
+    ap.add_argument("--background", action="store_true", help="start in the tray without opening the window")
+    ap.add_argument("--no-tray", "--headless", dest="headless", action="store_true",
+                    help="no window or tray icon: run in the terminal")
     link = ap.add_mutually_exclusive_group()
     link.add_argument("--usb", nargs="?", const="", metavar="PORT", help="use USB only (optionally this port)")
     link.add_argument("--ble", nargs="?", const="", metavar="ADDRESS", help="use Bluetooth only")
     ap.add_argument("--list", action="store_true", help="look for consoles and exit")
-    ap.add_argument("--apps", action="store_true", help="list audio apps and their keys (for the settings file)")
+    ap.add_argument("--apps", action="store_true", help="list audio apps and their keys")
     ap.add_argument("--diagnose", nargs="?", const="", metavar="FILE", help="check this install and exit")
     ap.add_argument("--quit", action="store_true", help="close the running copy of the app")
     ap.add_argument("-v", "--verbose", action="store_true", help="log every message")
@@ -126,9 +127,12 @@ def main(argv: list[str] | None = None) -> int:
         list_apps()
         return 0
 
-    from .instance import Instance
+    from .instance import Instance, send_show
     lock = Instance()
     if not lock.acquire(wait=10 if os.environ.pop("FADER_CONSOLE_RESTARTED", "") else 0):
+        # already running: open its window instead (unless this was the log-in start)
+        if not args.background and not args.headless:
+            send_show()
         logging.getLogger(__name__).info("Fader Console is already running")
         return 0
 
@@ -151,15 +155,21 @@ def main(argv: list[str] | None = None) -> int:
 
     thread = app.run_in_thread()
     try:
-        shown = False
-        if not args.no_tray:
-            from .tray import run_tray
-            shown = run_tray(app, updates)
-        if not shown:
+        ran_gui = False
+        if not args.headless:
+            try:
+                from .ui.gui import run_gui
+            except Exception as e:          # no Qt / no display: keep working without a window
+                log.warning("no window or tray available (%s), running in the background only", e)
+            else:
+                run_gui(app, updates, lock, background=args.background)
+                ran_gui = True
+        if not ran_gui:
             while thread.is_alive():
                 thread.join(0.5)
     except KeyboardInterrupt:
-        app.request_quit()
+        pass
+    app.request_quit()
     thread.join(timeout=5)
     lock.release()
     if app.restart_after_quit:

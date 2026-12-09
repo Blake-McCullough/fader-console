@@ -11,6 +11,10 @@ _DESKTOP = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / 
 
 
 def command() -> list[str]:
+    return _program() + ["--background"]       # at log-in: tray only, no window
+
+
+def _program() -> list[str]:
     if getattr(sys, "frozen", False):          # PyInstaller build
         return [sys.executable]
     exe = sys.executable

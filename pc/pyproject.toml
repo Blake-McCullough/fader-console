@@ -11,7 +11,7 @@ dependencies = [
     "pillow>=10.0",
     "pyserial>=3.5",
     "bleak>=0.22",
-    "pystray>=0.19",
+    "PySide6-Essentials>=6.7",
     "pycaw>=20240316; sys_platform == 'win32'",
     "comtypes>=1.2; sys_platform == 'win32'",
     "psutil>=5.9; sys_platform == 'win32'",
@@ -26,7 +26,7 @@ dev = ["pytest"]
 fader-console = "fader_console.__main__:main"
 
 [tool.setuptools]
-packages = ["fader_console", "fader_console.audio"]
+packages = ["fader_console", "fader_console.audio", "fader_console.ui"]
 
 [tool.setuptools.dynamic]
 version = {attr = "fader_console.__version__"}
