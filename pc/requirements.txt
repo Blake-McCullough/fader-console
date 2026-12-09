@@ -1,0 +1,8 @@
+pillow>=10.0
+pyserial>=3.5
+bleak>=0.22
+pystray>=0.19
+pycaw>=20240316; sys_platform == "win32"
+comtypes>=1.2; sys_platform == "win32"
+psutil>=5.9; sys_platform == "win32"
+pulsectl>=24.0; sys_platform == "linux"

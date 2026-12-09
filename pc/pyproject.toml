@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fader-console"
+dynamic = ["version"]
+description = "PC app for the Fader Console: per-app volume on motorised faders"
+requires-python = ">=3.10"
+dependencies = [
+    "pillow>=10.0",
+    "pyserial>=3.5",
+    "bleak>=0.22",
+    "pystray>=0.19",
+    "pycaw>=20240316; sys_platform == 'win32'",
+    "comtypes>=1.2; sys_platform == 'win32'",
+    "psutil>=5.9; sys_platform == 'win32'",
+    "pulsectl>=24.0; sys_platform == 'linux'",
+]
+
+[project.optional-dependencies]
+svg = ["cairosvg"]
+dev = ["pytest"]
+
+[project.scripts]
+fader-console = "fader_console.__main__:main"
+
+[tool.setuptools]
+packages = ["fader_console", "fader_console.audio"]
+
+[tool.setuptools.dynamic]
+version = {attr = "fader_console.__version__"}
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
