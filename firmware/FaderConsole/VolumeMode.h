@@ -1,0 +1,46 @@
+// PC volume controller mode. The PC app decides what each fader controls (master / apps,
+// paging, icons); the console shows it, moves the faders, and reports what you do.
+#pragma once
+#include "Mode.h"
+#include "Ui.h"
+#include "Config.h"
+
+class VolumeMode : public Mode {
+ public:
+  const char *title() override { return "PC VOLUME"; }
+  void begin() override;
+  void enter() override;
+  void loop() override;
+  void onHandMove(int fader, int pct) override;
+  void onTurn(int detents) override;
+  void onClick() override;
+  void onButton(int button, bool down) override;
+  void redraw() override;
+  bool idle() override;
+
+  void onPcLine(const String &line);          // every line from the PC app (even when not active)
+
+ private:
+  struct Ch {
+    bool assigned = false;
+    String name, iconId;
+    int vol = 0;
+    bool muted = false;
+    uint32_t colour = 0;
+    int pendingSend = -1;                     // fader value waiting to be sent
+    uint32_t lastSend = 0;
+  };
+  Ch ch[NUM_FADERS];
+  String pageTitle = "PC Volume", pageSub;
+  bool wasConnected = false;
+  uint32_t lastActivity = 0;
+  String asked;                               // icon ids already requested (comma list)
+
+  void drawFader(int i);
+  void drawMainScreen();
+  void follow(int i);                         // move fader i to the PC's volume
+  void handleIcon(const String &args);
+};
+
+extern VolumeMode volumeMode;
+Ui::Status consoleStatus();                   // implemented in FaderConsole.ino
