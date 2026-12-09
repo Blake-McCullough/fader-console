@@ -27,7 +27,7 @@ void VolumeMode::enter() {
 bool VolumeMode::idle() { return millis() - lastActivity > 120000; }
 
 void VolumeMode::follow(int i) {
-  if (!active || !ch[i].assigned) return;
+  if (!active || !ch[i].assigned || ch[i].idle) return;
   if (MotorFaders::msSinceHandMove(i) < 1200) return;          // you're moving it: don't fight
   if (abs(MotorFaders::position(i) - ch[i].vol) > 1 || MotorFaders::isBusy(i)) MotorFaders::moveTo(i, ch[i].vol);
 }
@@ -60,15 +60,17 @@ void VolumeMode::onPcLine(const String &line) {
   String rest = args.indexOf(' ') < 0 ? String() : args.substring(args.indexOf(' ') + 1);
   Ch &c = ch[n];
 
-  if (cmd == "CH") {                                            // CH n icon vol mute name...
-    char icon[32] = "";
-    int vol = 0, mute = 0, used = 0;
-    if (sscanf(rest.c_str(), "%31s %d %d %n", icon, &vol, &mute, &used) >= 3) {
+  if (cmd == "CH") {                                            // CH n icon vol|- mute name...
+    char icon[32] = "", vol[8] = "";
+    int mute = 0, used = 0;
+    if (sscanf(rest.c_str(), "%31s %7s %d %n", icon, vol, &mute, &used) >= 3) {
       c.assigned = true;
       c.iconId = strcmp(icon, "-") == 0 ? String() : String(icon);
-      c.vol = constrain(vol, 0, 100);
+      c.idle = strcmp(vol, "-") == 0;                           // idle: the fader stays where it is
+      if (!c.idle) c.vol = constrain(atoi(vol), 0, 100);
       c.muted = mute != 0;
       c.name = rest.substring(used);
+      c.note = "";
       if (c.iconId.length() && !Icons::has(c.iconId) && asked.indexOf("," + c.iconId + ",") < 0) {
         asked += "," + c.iconId + ",";
         PcLink::send("NEEDICON " + c.iconId);
@@ -76,11 +78,17 @@ void VolumeMode::onPcLine(const String &line) {
       follow(n);
       if (active) drawFader(n);
     }
+  } else if (cmd == "NOTE") {
+    c.note = rest;
+    if (active) drawFader(n);
   } else if (cmd == "CLR") {
     c.assigned = false;
+    c.idle = false;
     c.name = "";
+    c.note = "";
     if (active) drawFader(n);
   } else if (cmd == "VOL") {
+    c.idle = false;
     c.vol = constrain(rest.toInt(), 0, 100);
     follow(n);
     if (active) drawFader(n);
@@ -112,7 +120,7 @@ void VolumeMode::handleIcon(const String &args) {
 // ------------------------------- what you do on the console ----------------------------
 void VolumeMode::onHandMove(int i, int pct) {
   lastActivity = millis();
-  if (!ch[i].assigned) return;
+  if (!ch[i].assigned || ch[i].idle) return;                   // nothing to control: just a fader
   ch[i].vol = pct;
   ch[i].pendingSend = pct;
   drawFader(i);
@@ -135,7 +143,7 @@ void VolumeMode::loop() {
   bool conn = PcLink::connected();
   if (conn != wasConnected) {
     wasConnected = conn;
-    if (!conn) for (auto &c : ch) c.assigned = false;           // PC app gone: clear the channels
+    if (!conn) for (auto &c : ch) { c.assigned = false; c.idle = false; }   // PC app gone: clear the channels
     if (active) redraw();
   }
   static uint32_t lastMain = 0;
@@ -152,10 +160,13 @@ void VolumeMode::drawFader(int i) {
   v.glyph = c.name.equalsIgnoreCase("master") || c.name.equalsIgnoreCase("system") ? Ui::Glyph::Speaker : Ui::Glyph::Letter;
   v.pct = c.vol;
   v.muted = c.muted;
+  v.idle = c.idle;
+  v.note = c.note;
   v.accent = c.colour;
-  if (!PcLink::connected() && i == 0) { v.empty = false; v.name = "No PC"; v.glyph = Ui::Glyph::Speaker; v.muted = true; v.note = "start the app"; }
+  if (!PcLink::connected() && i == 0) { v.empty = false; v.name = "No PC"; v.glyph = Ui::Glyph::Speaker; v.muted = true; v.idle = false; v.note = "start the app"; }
   Ui::drawChannel(i, v);
-  Leds::setFader(i, c.assigned ? (c.muted ? 0x400000 : scale(c.colour, 10 + c.vol * 9 / 10)) : 0);
+  uint32_t led = !c.assigned ? 0 : c.idle ? 0x080808 : c.muted ? 0x400000 : scale(c.colour, 10 + c.vol * 9 / 10);
+  Leds::setFader(i, led);
 }
 
 void VolumeMode::drawMainScreen() {

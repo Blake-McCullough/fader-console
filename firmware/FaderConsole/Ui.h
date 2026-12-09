@@ -9,6 +9,7 @@ enum class Glyph : uint8_t { None, Bulb, Speaker, Letter };
 
 struct Channel {
   bool empty = true;          // nothing assigned to this fader
+  bool idle = false;          // set up, but nothing to control right now (e.g. no game running)
   String name;
   String iconId;              // app icon (PC mode), drawn if we have it
   Glyph glyph = Glyph::Letter;

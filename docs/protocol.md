@@ -14,7 +14,8 @@ Unknown messages are ignored in both directions. Fader / channel numbers start a
 | `HELLO <app> <version>` | Start of a session. The console answers `HELLO` and `MODE`. |
 | `PING` | Keep-alive, send every 2 s. The console answers `PONG`. It treats the PC as gone after 6 s of silence. |
 | `PAGE <title>\|<subtitle>` | Text for the main screen, e.g. `PAGE Apps\|1-4 of 7`. |
-| `CH <n> <icon\|-> <volume> <mute> <name…>` | Fader *n* now controls something. `icon` is an icon id (or `-`), volume 0–100, mute 0/1, then the display name (may contain spaces). |
+| `CH <n> <icon\|-> <volume\|-> <mute> <name…>` | Fader *n* now controls something. `icon` is an icon id (or `-`), volume 0–100, mute 0/1, then the display name (may contain spaces). Volume `-` means the fader is set up but has nothing to control right now (e.g. a "Games" fader with no game running): the screen shows the name greyed out and the fader stays where it is. |
+| `NOTE <n> <text…>` | Small text under fader *n*'s level bar (13 characters fit), e.g. the collection a game belongs to. Cleared by `CH` and `CLR`; `NOTE <n>` alone clears it. |
 | `CLR <n>` | Fader *n* controls nothing. |
 | `VOL <n> <0-100>` | Volume changed on the PC: the fader moves to it. |
 | `MUTE <n> <0\|1>` | Mute changed on the PC. |

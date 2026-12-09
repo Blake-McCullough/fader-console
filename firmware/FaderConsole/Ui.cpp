@@ -73,9 +73,9 @@ void drawChannel(int idx, const Channel &ch) {
   bool drewIcon = ch.iconId.length() && Icons::draw(c, ch.iconId, (W - Icons::SIZE) / 2, 6);
   if (!drewIcon) {
     if (ch.glyph == Glyph::Bulb) drawBulb(c, W / 2, 38, acc, !ch.muted);
-    else if (ch.glyph == Glyph::Speaker) drawSpeaker(c, W / 2, 38, ch.muted ? GREY : acc, ch.muted);
+    else if (ch.glyph == Glyph::Speaker) drawSpeaker(c, W / 2, 38, ch.muted || ch.idle ? GREY : acc, ch.muted);
     else {
-      c.fillRoundRect(8, 6, 64, 64, 14, ch.muted ? GREY : acc);
+      c.fillRoundRect(8, 6, 64, 64, 14, ch.muted || ch.idle ? GREY : acc);
       String l = ch.name.length() ? String((char)toupper(ch.name[0])) : String("?");
       c.setFont(&FreeSansBold18pt7b);
       int16_t x1, y1; uint16_t w, h;
@@ -87,13 +87,14 @@ void drawChannel(int idx, const Channel &ch) {
   }
 
   // name, value
-  centred(c, &FreeSansBold9pt7b, ch.name, 92, WHITE, W - 4);
-  String val = ch.muted ? (ch.glyph == Glyph::Bulb ? String("OFF") : String("MUTE")) : String(ch.pct) + "%";
-  centred(c, &FreeSansBold12pt7b, val, 122, ch.muted ? (ch.glyph == Glyph::Bulb ? MID : RED) : WHITE, W - 2);
+  centred(c, &FreeSansBold9pt7b, ch.name, 92, ch.idle ? MID : WHITE, W - 4);
+  String val = ch.idle ? String("--") : ch.muted ? (ch.glyph == Glyph::Bulb ? String("OFF") : String("MUTE")) : String(ch.pct) + "%";
+  uint16_t valCol = ch.idle ? GREY : ch.muted ? (ch.glyph == Glyph::Bulb ? MID : RED) : WHITE;
+  centred(c, &FreeSansBold12pt7b, val, 122, valCol, W - 2);
 
   // level bar
   c.fillRoundRect(6, 132, W - 12, 10, 5, DARK);
-  int fill = (W - 12) * ch.pct / 100;
+  int fill = ch.idle ? 0 : (W - 12) * ch.pct / 100;
   if (fill > 0) c.fillRoundRect(6, 132, max(fill, 10), 10, 5, ch.muted ? GREY : acc);
 
   if (ch.note.length()) {

@@ -23,7 +23,8 @@ class VolumeMode : public Mode {
  private:
   struct Ch {
     bool assigned = false;
-    String name, iconId;
+    bool idle = false;                        // set up on the PC, but nothing to control right now
+    String name, iconId, note;
     int vol = 0;
     bool muted = false;
     uint32_t colour = 0;
