@@ -209,8 +209,9 @@ class BleTransport(Transport):
         from bleak import BleakClient
         loop = asyncio.get_running_loop()
         self._client = BleakClient(
-            self.device, disconnected_callback=lambda _c: loop.call_soon_threadsafe(self._queue.put_nowait, None))
-        await self._client.connect(timeout=15)
+            self.device, disconnected_callback=lambda _c: loop.call_soon_threadsafe(self._queue.put_nowait, None),
+            timeout=15)
+        await self._client.connect()
         await self._client.start_notify(protocol.NUS_TX, self._on_notify)
         char = self._client.services.get_characteristic(protocol.NUS_RX)
         size = getattr(char, "max_write_without_response_size", 20) if char else 20
