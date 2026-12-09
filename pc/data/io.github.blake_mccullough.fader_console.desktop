@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Fader Console
+GenericName=Volume mixer controller
+Comment=Per-app volume on the Fader Console's motorised faders
+Exec=fader-console
+Icon=io.github.blake_mccullough.fader_console
+Terminal=false
+Categories=AudioVideo;Audio;Mixer;
+Keywords=volume;mixer;fader;audio;
+StartupNotify=false

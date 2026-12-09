@@ -1,0 +1,39 @@
+# Arch Linux package, built from the latest code on GitHub:
+#   cd pc/packaging && makepkg -si
+# python-pulsectl is in the AUR: install it first (e.g. `paru -S python-pulsectl`).
+pkgname=fader-console-git
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="PC app for the Fader Console: per-app volume on motorised faders"
+arch=('any')
+url="https://github.com/Blake-McCullough/fader-console"
+license=('custom')
+depends=('python' 'python-pillow' 'python-pyserial' 'python-bleak' 'python-pystray'
+         'python-pulsectl' 'python-gobject' 'libayatana-appindicator')
+optdepends=('playerctl: media buttons (play/pause, next, previous)'
+            'python-cairosvg: app icons that only exist as SVG')
+makedepends=('git' 'python-build' 'python-installer' 'python-setuptools' 'python-wheel')
+provides=('fader-console')
+conflicts=('fader-console')
+source=("git+https://github.com/Blake-McCullough/fader-console.git")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd fader-console
+  printf "%s.r%s.%s" "$(cat VERSION)" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
+build() {
+  cd fader-console/pc
+  printf 'VERSION = "%s"\n' "$(cat ../VERSION)" > fader_console/_build_version.py
+  python -m build --wheel --no-isolation
+}
+
+package() {
+  cd fader-console/pc
+  python -m installer --destdir="$pkgdir" dist/*.whl
+  install -Dm644 data/io.github.blake_mccullough.fader_console.desktop \
+    "$pkgdir/usr/share/applications/io.github.blake_mccullough.fader_console.desktop"
+  install -Dm644 data/fader-console.png \
+    "$pkgdir/usr/share/icons/hicolor/256x256/apps/io.github.blake_mccullough.fader_console.png"
+}
