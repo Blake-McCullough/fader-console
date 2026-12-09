@@ -63,6 +63,7 @@ jobs:
       - name: Smoke test
         timeout-minutes: 2
         run: |
+          sudo apt-get update -qq
           sudo apt-get install -y -qq xvfb libpulse0 >/dev/null
           test "$(../out/fader-console-x86_64 --version)" = "$VERSION"
           xvfb-run -a ../out/fader-console-x86_64 --diagnose diag.txt || true

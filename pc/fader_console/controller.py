@@ -81,6 +81,7 @@ class Controller:
         self.mode = "pc"
         self.console_version: str | None = None
         self._icon_jobs: set[str] = set()
+        self._audio_error = ""
 
     # ------------------------------------------------------------ connection
 
@@ -106,8 +107,13 @@ class Controller:
         try:
             sessions = await self.audio.call(lambda b: b.sessions())
         except Exception as e:
-            log.warning("reading volumes failed: %s", e)
+            # e.g. no output device: say so once, not three times a second
+            msg = f"reading volumes failed: {e}"
+            if msg != self._audio_error:
+                self._audio_error = msg
+                log.warning("%s", msg)
             return
+        self._audio_error = ""
         self._set_sessions(sessions)
         await self._sync()
 
