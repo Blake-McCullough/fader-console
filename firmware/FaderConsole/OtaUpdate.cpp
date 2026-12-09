@@ -14,6 +14,9 @@ namespace OtaUpdate {
 static String latest, assetUrl, stat = "Not checked yet";
 static uint32_t lastCheck = 0, wifiSince = 0;
 static bool checkedOnce = false, pendingInstall = false;
+// Builds from the Arduino IDE are "-dev": they still check, but only install when asked from the menu,
+// so a test build isn't replaced by the release two minutes after flashing it.
+static const bool DEV_BUILD = strstr(FW_VERSION, "-dev") != nullptr;
 
 // "v1.2.3" > "1.2.0" ?
 static bool newer(const String &a, const String &b) {
@@ -86,7 +89,7 @@ void loop(bool idle) {
   if (!wifiSince) wifiSince = millis();
   // first check 30 s after joining Wi-Fi, then every 6 hours
   bool due = (!checkedOnce && millis() - wifiSince > 30000) || (checkedOnce && millis() - lastCheck > 6UL * 3600 * 1000);
-  if (due) pendingInstall = checkNow(false) && settings.autoUpdate;
+  if (due) pendingInstall = checkNow(false) && settings.autoUpdate && !DEV_BUILD;
   if (pendingInstall && idle) { pendingInstall = false; install(); }
 }
 

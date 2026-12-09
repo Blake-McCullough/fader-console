@@ -3,7 +3,7 @@
 #include <Arduino.h>
 
 #ifndef FW_VERSION
-#define FW_VERSION "0.0.0-dev"           // set by the release build from the git tag
+#define FW_VERSION "0.0.0-dev"           // set by the GitHub build from the VERSION file
 #endif
 #define DEFAULT_UPDATE_REPO "Blake-McCullough/fader-console"
 #define FW_ASSET_NAME "fader-console-esp32s3.bin"
