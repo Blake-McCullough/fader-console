@@ -1,0 +1,21 @@
+# build output
+build/
+*.bin
+*.elf
+*.map
+firmware/FaderConsole/build/
+
+# python
+__pycache__/
+*.pyc
+.venv/
+venv/
+dist/
+*.egg-info/
+.pytest_cache/
+
+# editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
