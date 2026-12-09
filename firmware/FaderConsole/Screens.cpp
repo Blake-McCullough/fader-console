@@ -3,13 +3,13 @@
 #include "Settings.h"
 #include <SPI.h>
 #include <Adafruit_ST7735.h>
-#include <Adafruit_ST7789.h>
+#include <Adafruit_ILI9341.h>
 
 namespace Screens {
 
 static SPIClass spi(FSPI);
 static Adafruit_ST7735 *small[NUM_FADERS];
-static Adafruit_ST7789 *big = nullptr;
+static Adafruit_ILI9341 *big = nullptr;
 static GFXcanvas16 *cv[NUM_FADERS + 1];
 static bool dirty[NUM_FADERS + 1];
 static uint32_t lastPush[NUM_FADERS + 1];
@@ -40,12 +40,11 @@ void begin() {
     small[i]->fillScreen(ST77XX_BLACK);
     cv[i] = new GFXcanvas16(FW, FH);
   }
-  big = new Adafruit_ST7789(&spi, PIN_CS_MAIN, PIN_LCD_DC, -1);
-  big->init(MW, MH);
-  big->setSPISpeed(40000000);
-  big->setRotation(0);
-  big->fillScreen(ST77XX_BLACK);
+  big = new Adafruit_ILI9341(&spi, PIN_LCD_DC, PIN_CS_MAIN, -1);   // reset comes from the I/O chip
+  big->begin(40000000);
+  big->fillScreen(ILI9341_BLACK);
   cv[MAIN] = new GFXcanvas16(MW, MH);
+  applyMainOptions();
 
   for (int i = 0; i <= MAIN; i++) { cv[i]->fillScreen(0); dirty[i] = true; lastPush[i] = 0; }
   setBacklight(settings.backlight);
@@ -55,6 +54,13 @@ GFXcanvas16 &canvas(int screen) { return *cv[constrain(screen, 0, MAIN)]; }
 void markDirty(int screen) { if (screen >= 0 && screen <= MAIN) dirty[screen] = true; }
 void markAllDirty() { for (int i = 0; i <= MAIN; i++) dirty[i] = true; }
 void setBacklight(uint8_t level) { ledcWrite(PIN_LCD_BLK, level); }
+
+void applyMainOptions() {
+  if (!big) return;
+  big->setRotation(settings.mainFlip ? 2 : 0);    // portrait, either way up
+  big->invertDisplay(settings.mainInvert);
+  dirty[MAIN] = true;
+}
 
 void flush() {
   // push at most one screen per call so the main loop stays responsive

@@ -25,6 +25,7 @@ After this, updates install themselves over Wi-Fi.
 2. Library Manager, install:
    - Adafruit GFX Library
    - Adafruit ST7735 and ST7789 Library
+   - Adafruit ILI9341
    - Adafruit BusIO
    - Adafruit NeoPixel
    - ArduinoJson (7.x)
@@ -42,6 +43,27 @@ After this, updates install themselves over Wi-Fi.
 4. Plug in the ESP32's **USB** port (not the one labelled COM/UART) and upload.
 
 Or skip the IDE: download `fader-console-esp32s3-full.bin` from the latest release and flash it at offset `0x0` with any ESP flashing tool, e.g. `esptool.py write_flash 0x0 fader-console-esp32s3-full.bin`.
+
+## Main screen (3.2" 240×320, ILI9341)
+
+The main screen is a 3.2" SPI module with a 14-pin header (TN or IPS, e.g. LCDWiki MSP3218 / MSP3222). Only the first 8 pins are used; wire them to the main-screen socket S5:
+
+| S5 | Screen pin |
+|---|---|
+| GND | 2 GND |
+| 3V3 | 1 VCC |
+| SCK | 7 SCK |
+| MOSI | 6 SDI (MOSI) |
+| RES | 4 RESET |
+| DC | 5 DC/RS |
+| CS | 3 CS |
+| BLK | 8 LED |
+
+Leave pin 9 (SDO/MISO) and the touch / SD pins unconnected. Clip the header pins short and solder the wires to the stubs, because there isn't room for the header under the lid. The board also sits over the S5 and J5 sockets: don't fit those two sockets, and solder the wires straight into their holes.
+
+In the menu (hold the encoder):
+- **Turn screen upside down** flips the main screen if it's mounted the other way round.
+- **Screen colours** inverts the colours. IPS screens usually need it on; TN screens need it off.
 
 ## Setup
 

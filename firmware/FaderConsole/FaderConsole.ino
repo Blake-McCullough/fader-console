@@ -61,7 +61,7 @@ static int sel = 0;
 static uint32_t menuTouched = 0;
 static String infoTitle, infoBody;
 
-enum Item { I_MODE, I_BLE, I_PAIR, I_UPDATE, I_SETUP, I_BRIGHT, I_CAL, I_ABOUT, I_CLOSE, I_COUNT };
+enum Item { I_MODE, I_BLE, I_PAIR, I_UPDATE, I_SETUP, I_BRIGHT, I_FLIP, I_INVERT, I_CAL, I_ABOUT, I_CLOSE, I_COUNT };
 
 static void showList() {
   String items[I_COUNT];
@@ -71,6 +71,8 @@ static void showList() {
   items[I_UPDATE] = "Check for updates";
   items[I_SETUP] = "Wi-Fi & Home Assistant";
   items[I_BRIGHT] = "Screen brightness";
+  items[I_FLIP] = "Turn screen upside down";
+  items[I_INVERT] = settings.mainInvert ? "Screen colours: inverted" : "Screen colours: normal";
   items[I_CAL] = "Recalibrate faders";
   items[I_ABOUT] = "About";
   items[I_CLOSE] = "Close";
@@ -128,6 +130,14 @@ static void menuSelect() {
     case I_BRIGHT:
       view = View::Brightness;
       Ui::drawMessage("Brightness", "Turn to adjust, click when done", settings.backlight * 100 / 255);
+      return;
+    case I_FLIP:
+    case I_INVERT:
+      if (sel == I_FLIP) settings.mainFlip = !settings.mainFlip;
+      else settings.mainInvert = !settings.mainInvert;       // IPS screens usually need this on
+      settings.save();
+      Screens::applyMainOptions();
+      showList();
       return;
     case I_CAL:
       MotorFaders::recalibrate();

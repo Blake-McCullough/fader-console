@@ -1,6 +1,7 @@
 #include "Ui.h"
 #include "Icons.h"
 #include <Fonts/FreeSans9pt7b.h>
+#include <Fonts/FreeSans12pt7b.h>
 #include <Fonts/FreeSansBold9pt7b.h>
 #include <Fonts/FreeSansBold12pt7b.h>
 #include <Fonts/FreeSansBold18pt7b.h>
@@ -123,6 +124,7 @@ void drawMain(const char *modeName, const String &title, const String &subtitle,
   if (mainLocked) return;
   GFXcanvas16 &c = Screens::canvas(Screens::MAIN);
   c.fillScreen(BLACK);
+  const int H = Screens::MH;
   c.fillRect(0, 0, Screens::MW, 26, DARK);
   c.setFont(nullptr);
   c.setTextSize(1);
@@ -135,26 +137,26 @@ void drawMain(const char *modeName, const String &title, const String &subtitle,
   statusDot(c, x, "BT", st.ble);
   statusDot(c, x, "USB", st.usb);
 
-  centred(c, &FreeSansBold18pt7b, title, 112, WHITE, Screens::MW - 12);
-  centred(c, &FreeSans9pt7b, subtitle, 148, MID, Screens::MW - 12);
-  if (info.length()) centred(c, &FreeSans9pt7b, info, 200, MID, Screens::MW - 12);
-  if (!st.motors) centred(c, &FreeSans9pt7b, "Motors off - plug in 12 V", 228, AMBER, Screens::MW - 8);
+  centred(c, &FreeSansBold18pt7b, title, H * 40 / 100, WHITE, Screens::MW - 12);
+  centred(c, &FreeSans12pt7b, subtitle, H * 40 / 100 + 38, MID, Screens::MW - 12);
+  if (info.length()) centred(c, &FreeSans9pt7b, info, H - 56, MID, Screens::MW - 12);
+  if (!st.motors) centred(c, &FreeSans9pt7b, "Motors off - plug in 12 V", H - 20, AMBER, Screens::MW - 8);
   Screens::markDirty(Screens::MAIN);
 }
 
 void drawMenu(const String &title, const String *items, int count, int selected) {
   GFXcanvas16 &c = Screens::canvas(Screens::MAIN);
   c.fillScreen(BLACK);
-  c.fillRect(0, 0, Screens::MW, 30, DARK);
-  centred(c, &FreeSansBold9pt7b, title, 21, WHITE, Screens::MW - 8);
-  const int rowH = 30, visible = 7;
+  c.fillRect(0, 0, Screens::MW, 34, DARK);
+  centred(c, &FreeSansBold12pt7b, title, 25, WHITE, Screens::MW - 8);
+  const int rowH = 32, visible = (Screens::MH - 40) / rowH;      // 8 rows on the 320-high screen
   int first = constrain(selected - visible / 2, 0, max(0, count - visible));
   for (int r = 0; r < visible && first + r < count; r++) {
-    int i = first + r, y = 34 + r * rowH;
+    int i = first + r, y = 40 + r * rowH;
     if (i == selected) c.fillRoundRect(6, y, Screens::MW - 12, rowH - 4, 6, rgb565(0x2B6CB0));
     c.setFont(&FreeSans9pt7b);
     c.setTextColor(WHITE);
-    c.setCursor(16, y + 19);
+    c.setCursor(16, y + 20);
     c.print(items[i]);
   }
   Screens::markDirty(Screens::MAIN);
@@ -163,9 +165,10 @@ void drawMenu(const String &title, const String *items, int count, int selected)
 void drawMessage(const String &title, const String &body, int progressPct) {
   GFXcanvas16 &c = Screens::canvas(Screens::MAIN);
   c.fillScreen(BLACK);
-  centred(c, &FreeSansBold12pt7b, title, 90, WHITE, Screens::MW - 12);
-  // body: up to 3 lines split on '\n'
-  int y = 130, start = 0;
+  const int H = Screens::MH;
+  centred(c, &FreeSansBold12pt7b, title, H * 30 / 100, WHITE, Screens::MW - 12);
+  // body: up to 4 lines split on '\n'
+  int y = H * 30 / 100 + 42, start = 0;
   for (int line = 0; line < 4 && start <= (int)body.length(); line++) {
     int nl = body.indexOf('\n', start);
     String part = body.substring(start, nl < 0 ? body.length() : nl);
@@ -175,8 +178,8 @@ void drawMessage(const String &title, const String &body, int progressPct) {
     start = nl + 1;
   }
   if (progressPct >= 0) {
-    c.drawRoundRect(20, 210, Screens::MW - 40, 14, 7, GREY);
-    c.fillRoundRect(20, 210, (Screens::MW - 40) * constrain(progressPct, 0, 100) / 100, 14, 7, GREEN);
+    c.drawRoundRect(20, H - 70, Screens::MW - 40, 14, 7, GREY);
+    c.fillRoundRect(20, H - 70, (Screens::MW - 40) * constrain(progressPct, 0, 100) / 100, 14, 7, GREEN);
   }
   Screens::markDirty(Screens::MAIN);
 }

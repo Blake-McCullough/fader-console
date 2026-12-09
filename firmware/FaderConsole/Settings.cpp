@@ -20,6 +20,8 @@ void Settings::load() {
   backlight = prefs.getUChar("backlight", 200);
   encStepsPerDetent = prefs.getUChar("encSteps", 4);
   screenInvert = prefs.getBool("scrInv", true);
+  mainInvert = prefs.getBool("mainInv", false);
+  mainFlip = prefs.getBool("mainFlip", false);
   hiddenAreas = prefs.getString("hideAreas", "");
   prefs.end();
   if (updateRepo.length() == 0) updateRepo = DEFAULT_UPDATE_REPO;
@@ -42,6 +44,8 @@ void Settings::save() {
   prefs.putUChar("backlight", backlight);
   prefs.putUChar("encSteps", encStepsPerDetent);
   prefs.putBool("scrInv", screenInvert);
+  prefs.putBool("mainInv", mainInvert);
+  prefs.putBool("mainFlip", mainFlip);
   prefs.putString("hideAreas", hiddenAreas);
   prefs.end();
 }
