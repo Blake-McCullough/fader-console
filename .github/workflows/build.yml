@@ -1,0 +1,148 @@
+name: Build
+
+# Every push / pull request: compile the firmware and test the PC app.
+# Tags like v0.2.0: also build the PC app for Windows and Linux and publish a GitHub release.
+# The consoles update themselves from the newest release (asset fader-console-esp32s3.bin).
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ESP32_CORE: "3.3.13"
+  FQBN: "esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,FlashMode=qio,PartitionScheme=custom,USBMode=hwcdc,CDCOnBoot=cdc"
+
+jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "FW_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+          else
+            echo "FW_VERSION=0.0.0-dev+${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+          fi
+
+      - uses: arduino/setup-arduino-cli@v2
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.arduino15
+          key: arduino15-esp32-${{ env.ESP32_CORE }}
+
+      - name: Install ESP32 core and libraries
+        run: |
+          arduino-cli config init --overwrite
+          arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install "esp32:esp32@${ESP32_CORE}"
+          arduino-cli lib update-index
+          arduino-cli lib install --no-deps \
+            "Adafruit GFX Library@1.12.6" \
+            "Adafruit ST7735 and ST7789 Library@1.11.0" \
+            "Adafruit BusIO@1.17.4" \
+            "Adafruit NeoPixel@1.15.6" \
+            "ArduinoJson@7.4.3"
+
+      - name: Compile
+        run: |
+          arduino-cli compile --fqbn "$FQBN" --warnings default \
+            --build-property "compiler.cpp.extra_flags=-DFW_VERSION=\"${FW_VERSION}\"" \
+            --build-path build firmware/FaderConsole
+
+      - name: Collect binaries
+        run: |
+          pip install --quiet esptool
+          mkdir -p out
+          cp build/FaderConsole.ino.bin out/fader-console-esp32s3.bin
+          # whole image for a first flash with esptool / web flasher, written at 0x0
+          esptool --chip esp32s3 merge-bin -o out/fader-console-esp32s3-full.bin \
+            --flash-mode keep --flash-freq keep --flash-size keep \
+            0x0 build/FaderConsole.ino.bootloader.bin \
+            0x8000 build/FaderConsole.ino.partitions.bin \
+            0xe000 build/boot_app0.bin \
+            0x10000 build/FaderConsole.ino.bin
+          ls -l out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: out/*
+
+  pc-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Test
+        working-directory: pc
+        run: |
+          pip install pillow pyserial pytest
+          python -m pytest -q
+
+  pc-app:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: pc-tests
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            name: FaderConsole-windows.exe
+          - os: ubuntu-latest
+            name: FaderConsole-linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build
+        working-directory: pc
+        shell: bash
+        run: |
+          pip install -r requirements.txt pyinstaller
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            HIDDEN="--hidden-import pystray._win32"
+          else
+            HIDDEN="--hidden-import pystray._xorg --hidden-import pystray._appindicator --hidden-import pystray._gtk"
+          fi
+          pyinstaller --onefile --windowed --name FaderConsole $HIDDEN fader_console_app.py
+          mkdir -p ../out
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            cp dist/FaderConsole.exe "../out/${{ matrix.name }}"
+          else
+            cp dist/FaderConsole "../out/${{ matrix.name }}"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: out/*
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [firmware, pc-tests, pc-app]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: ls -l dist
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
