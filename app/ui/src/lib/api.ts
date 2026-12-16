@@ -57,6 +57,8 @@ export const api = {
   checkUpdates: () => invoke("check_updates"),
   installUpdate: () => invoke("install_update"),
   openWindow: () => invoke("open_window"),
+  /** The page the main window has open, so a window made again opens on it. */
+  windowPage: (page: string) => invoke("window_page", { page }),
   openFlyout: () => invoke("open_flyout"),
   closeFlyout: () => invoke("close_flyout"),
   fitFlyout: (height: number) => invoke("fit_flyout", { height }),

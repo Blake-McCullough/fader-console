@@ -2,16 +2,17 @@
 //! (what the engine tells them: `state` and `screens`).
 //!
 //! - The main window is made the first time it's shown (an app started in the tray runs no
-//!   web view until then) and hides when closed; the app keeps running in the tray (the first
-//!   time, a notification says so). Without a tray it opens at start, and starting the app
-//!   again shows it.
+//!   web view until then) and hides when closed; 30 s later it's let go of, and made again,
+//!   on the page it had open, when it's next shown. The app keeps running in the tray (the
+//!   first time it's closed, a notification says so). Without a tray it opens at start, and
+//!   starting the app again shows it.
 //! - The tray flyout is a second window (`?view=flyout`), made the first time it's opened:
 //!   frameless, on top, not in the taskbar. Windows: a left click on the tray icon opens and
 //!   closes it, above the icon. Linux: "Quick controls" in the tray menu, top right. It closes
 //!   on Esc and when it loses focus.
 
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -33,6 +34,19 @@ use crate::tray::{self, Entry, TrayState, UpdateEntry};
 use crate::version;
 
 const MAIN: &str = "main";
+/// The main window is let go of (its web view ends) this long after it was closed, unless it's
+/// shown again before: reopening soon after is instant, and an app left in the tray doesn't
+/// keep a web view all day.
+const LET_GO_AFTER: Duration = Duration::from_secs(30);
+/// The pages of the main window, as the front end names them.
+const PAGES: [&str; 6] = [
+    "faders",
+    "collections",
+    "joined",
+    "apps",
+    "console",
+    "updates",
+];
 const FLYOUT: &str = "flyout";
 const TRAY_ID: &str = "main";
 /// Tray icon size (the system scales it).
@@ -75,6 +89,12 @@ struct Shell {
     tray: Mutex<Option<TrayState>>,
     announcer: Mutex<tray::Announcer>,
     flyout: Mutex<FlyoutPlace>,
+    /// The page the main window last had open: a window made again opens on it.
+    page: Mutex<Option<&'static str>>,
+    /// Counts the main window's hides and shows; a pending let-go only acts if it's unchanged.
+    shown_count: AtomicU64,
+    /// The same for the flyout.
+    flyout_count: AtomicU64,
 }
 
 struct FlyoutPlace {
@@ -101,6 +121,11 @@ fn show_main(app: &tauri::AppHandle) {
 /// needed: like the Python app's, it doesn't exist before then, so an app started in the tray
 /// runs no web view.
 fn show_main_at(app: &tauri::AppHandle, page: Option<&'static str>) {
+    let remembered = app.try_state::<Shell>().and_then(|shell| {
+        // a let-go waiting since the window was closed no longer applies
+        shell.shown_count.fetch_add(1, Ordering::SeqCst);
+        *shell.page.lock().unwrap()
+    });
     if let Some(w) = app.get_webview_window(MAIN) {
         reveal_main(app, &w);
         if let Some(page) = page {
@@ -108,6 +133,7 @@ fn show_main_at(app: &tauri::AppHandle, page: Option<&'static str>) {
         }
         return;
     }
+    let page = page.or(remembered);
     let app = app.clone();
     off_the_handler(&MAKING_MAIN, move || match make_main(&app, page) {
         Ok(w) => reveal_main(&app, &w),
@@ -136,7 +162,7 @@ fn make_main(
         .cloned()
         .unwrap_or_default();
     config.label = MAIN.into();
-    if let Some(page) = page {
+    if let Some(page) = page.filter(|p| *p != "faders") {
         config.url = WebviewUrl::App(format!("index.html?page={page}").into());
     }
     let w = WebviewWindowBuilder::from_config(app, &config)?.build()?;
@@ -177,11 +203,45 @@ fn hide_main(app: &tauri::AppHandle) {
         let _ = w.hide();
     }
     engine_send(app, Command::WindowShown { shown: false });
-    if let Some(shell) = app.try_state::<Shell>() {
-        if shell.has_tray && !shell.told_hidden.swap(true, Ordering::SeqCst) {
-            tray::notify(tray::STILL_RUNNING);
-        }
+    let Some(shell) = app.try_state::<Shell>() else {
+        return;
+    };
+    if shell.has_tray && !shell.told_hidden.swap(true, Ordering::SeqCst) {
+        tray::notify(tray::STILL_RUNNING);
     }
+    let_go_later(app, MAIN, |shell| &shell.shown_count);
+}
+
+/// Destroys the hidden window `label` after [`LET_GO_AFTER`], unless it was shown (its
+/// `counter` moved on) in the meantime. Its web view ends with it; it's made again when needed.
+fn let_go_later(app: &tauri::AppHandle, label: &'static str, counter: fn(&Shell) -> &AtomicU64) {
+    let Some(shell) = app.try_state::<Shell>() else {
+        return;
+    };
+    let count = counter(&shell).fetch_add(1, Ordering::SeqCst) + 1;
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(LET_GO_AFTER).await;
+        let Some(shell) = app.try_state::<Shell>() else {
+            return;
+        };
+        if counter(&shell).load(Ordering::SeqCst) != count {
+            return; // shown again (and maybe hidden again) since
+        }
+        if let Some(w) = app.get_webview_window(label) {
+            if !w.is_visible().unwrap_or(false) {
+                log::debug!("letting go of the hidden {label} window");
+                let _ = w.destroy();
+                // hand what the web view's side of this process freed back to the system
+                #[cfg(target_os = "linux")]
+                {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    // SAFETY: malloc_trim only releases free memory at the top of glibc's heaps
+                    unsafe { libc::malloc_trim(0) };
+                }
+            }
+        }
+    });
 }
 
 // ---------------------------------------------------------------- the tray
@@ -343,6 +403,7 @@ fn hide_flyout(app: &tauri::AppHandle) {
             if let Some(shell) = app.try_state::<Shell>() {
                 shell.flyout.lock().unwrap().hidden_at = Some(Instant::now());
             }
+            let_go_later(app, FLYOUT, |shell| &shell.flyout_count);
         }
     }
 }
@@ -382,6 +443,7 @@ fn place_flyout(app: &tauri::AppHandle, w: &tauri::WebviewWindow) {
 
 fn show_flyout(app: &tauri::AppHandle, anchor: Option<flyout::Rect>) {
     if let Some(shell) = app.try_state::<Shell>() {
+        shell.flyout_count.fetch_add(1, Ordering::SeqCst);
         let mut f = shell.flyout.lock().unwrap();
         if anchor.is_some() {
             f.anchor = anchor;
@@ -475,6 +537,7 @@ pub fn run(
             check_updates,
             install_update,
             open_window,
+            window_page,
             open_flyout,
             close_flyout,
             fit_flyout,
@@ -498,6 +561,9 @@ pub fn run(
                     height: flyout::MAX_HEIGHT,
                     hidden_at: None,
                 }),
+                page: Mutex::new(None),
+                shown_count: AtomicU64::new(0),
+                flyout_count: AtomicU64::new(0),
             });
             if let Err(e) = make_tray(app.handle()) {
                 log::warn!("can't make the tray icon: {e}");
@@ -529,6 +595,14 @@ pub fn run(
         }
     };
     let code = app.run_return(|app, event| {
+        // the main window is let go of a while after it's closed: that's no reason to quit
+        // (quitting from the tray, the engine or `--quit` asks with an exit code)
+        if let RunEvent::ExitRequested {
+            api, code: None, ..
+        } = &event
+        {
+            api.prevent_exit();
+        }
         if let RunEvent::Exit = event {
             // stop the engine (it lets go of the console) before the process ends
             if let Some(engine) = app.try_state::<EngineHandle>() {
@@ -779,6 +853,15 @@ async fn install_update(engine: State<'_, EngineHandle>) -> Answer {
 #[tauri::command]
 fn open_window(app: tauri::AppHandle) {
     show_main(&app);
+}
+
+#[tauri::command]
+fn window_page(app: tauri::AppHandle, page: String) {
+    if let Some(shell) = app.try_state::<Shell>() {
+        if let Some(p) = PAGES.iter().find(|p| **p == page) {
+            *shell.page.lock().unwrap() = Some(p);
+        }
+    }
 }
 
 #[tauri::command]

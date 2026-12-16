@@ -42,6 +42,11 @@
     api.setPreview(on).catch(() => {});
   });
 
+  // the window is let go of a while after it's closed; made again, it opens on this page
+  $effect(() => {
+    api.windowPage(nav.page).catch(() => {});
+  });
+
   // icons for every app the window may show (the engine looks each up once)
   let asked = "";
   $effect(() => {

@@ -65,6 +65,15 @@ test("every page opens", async () => {
   }
 });
 
+test("the window tells the app which page it has open", async () => {
+  const engine = pretendEngine();
+  render(App);
+  await settle();
+  await openPage("Console");
+  await openPage("Apps");
+  expect(engine.sent("window_page")).toEqual([{ page: "faders" }, { page: "console" }, { page: "apps" }]);
+});
+
 test("assign a collection and drag a fader", async () => {
   const engine = pretendEngine();
   render(App);
