@@ -77,6 +77,11 @@ class Snapshot:
     console_version: str | None = None
     mode: str = "pc"
     attached: bool = False
+    console_settings: dict[str, str] = field(default_factory=dict)   # key -> value, see docs/protocol.md
+    console_info: dict[str, str] = field(default_factory=dict)       # wifi, ip, ha, main
+    settings_loaded: bool = False      # the console answered GETSET (older firmware doesn't)
+    areas: tuple = ()                  # Home Assistant areas: (id, hidden, name)
+    restarting: bool = False
 
 
 class Controller:
@@ -99,6 +104,17 @@ class Controller:
         self.console_version: str | None = None
         self._icon_jobs: set[str] = set()
         self._audio_error = ""
+        self.console_settings: dict[str, str] = {}
+        self.console_info: dict[str, str] = {}
+        self.settings_loaded = False
+        self.areas: tuple = ()
+        self._new_areas: list[tuple[str, bool, str]] = []
+        self.restarting = False
+        # what the console's screens show: n (0 = main, 1-4 faders) -> (width, height, RGB565 bytes)
+        self.screens: dict[int, tuple[int, int, bytes]] = {}
+        self.screen_version = 0
+        self.preview_wanted = False
+        self._preview_sent = False
         self.snapshot = Snapshot()
 
     # ------------------------------------------------------------ connection
@@ -109,6 +125,15 @@ class Controller:
         self.sent = [Sent() for _ in range(N)]
         self._page_text = None
         self.console_version = None
+        self.console_settings = {}
+        self.console_info = {}
+        self.settings_loaded = False
+        self.areas = ()
+        self._new_areas = []
+        self.restarting = False
+        self.screens = {}
+        self.screen_version += 1
+        self._preview_sent = False
 
     def detach(self) -> None:
         self._send = None
@@ -168,7 +193,8 @@ class Controller:
 
     def _snap(self) -> None:
         self.snapshot = Snapshot(dict(self.sessions), list(self.pages), self.page, self.console_version,
-                                 self.mode, self._send is not None)
+                                 self.mode, self._send is not None, dict(self.console_settings),
+                                 dict(self.console_info), self.settings_loaded, self.areas, self.restarting)
 
     def _color(self, r: Resolved) -> int:
         for c in (r.color, self.config.colors.get(r.icon_key or "", "")):
@@ -268,6 +294,35 @@ class Controller:
             self.console_version = msg.args[1] if len(msg.args) > 1 else "?"
             self._snap()
             self.on_status()
+            await self.send(protocol.get_settings())       # older firmware ignores these
+            await self.send(protocol.get_areas())
+            if self.preview_wanted:
+                await self.set_preview(True)
+        elif k == "SET" and msg.args:
+            self.console_settings[msg.args[0]] = " ".join(msg.args[1:])
+            self._snap()
+        elif k == "INFO" and msg.args:
+            self.console_info[msg.args[0]] = " ".join(msg.args[1:])
+            self._snap()
+        elif k == "SETEND":
+            self.settings_loaded = True
+            self._snap()
+        elif k == "RESTART":
+            self.restarting = True
+            self._snap()
+            self.on_status()
+        elif k == "AREA" and len(msg.args) >= 2:
+            self._new_areas.append((msg.args[0], msg.args[1] == "1", " ".join(msg.args[2:]) or msg.args[0]))
+        elif k == "AREAEND":
+            self.areas = tuple(self._new_areas)
+            self._new_areas = []
+            self._snap()
+        elif k == "SCR" and len(msg.args) >= 4:
+            n, w, h = msg.int_arg(0, -1), msg.int_arg(1), msg.int_arg(2)
+            pixels = protocol.decode_screen(w, h, msg.args[3]) if 0 <= n <= N and 0 < w * h <= 320 * 480 else None
+            if pixels:
+                self.screens = {**self.screens, n: (w, h, pixels)}
+                self.screen_version += 1
         elif k == "MODE" and msg.args:
             self.mode = msg.args[0]
             self._snap()
@@ -285,6 +340,28 @@ class Controller:
             pixels = self.icons.pixels(msg.args[0])
             if pixels:
                 await self.send(protocol.icon(msg.args[0], pixels))
+
+    # ------------------------------------------------------------ console settings (from the window)
+
+    async def change_setting(self, key: str, value) -> None:
+        shown = "1" if key == "haToken" and value not in ("", "-") else str(int(value) if isinstance(value, bool) else value)
+        self.console_settings[key] = "0" if key == "haToken" and value == "-" else shown
+        self._snap()
+        await self.send(protocol.set_setting(key, value))
+
+    async def reload_console_settings(self) -> None:
+        await self.send(protocol.get_settings())
+        await self.send(protocol.get_areas())
+
+    async def set_preview(self, on: bool) -> None:
+        self.preview_wanted = on
+        if self._send is None or on == self._preview_sent:
+            return
+        self._preview_sent = on
+        await self.send(protocol.preview(on))
+        if not on:
+            self.screens = {}
+            self.screen_version += 1
 
     async def _fader(self, n: int, value: int) -> None:
         if not 1 <= n <= N:

@@ -53,6 +53,9 @@ class App:
         if self.transport is None:
             return
         c = self.controller
+        if c.restarting:
+            self._set_status("The console is restarting…")
+            return
         mode = "" if c.mode == "pc" else " · console is in smart home mode"
         ver = f" · firmware {c.console_version}" if c.console_version else ""
         self._set_status(f"Connected over {self.transport.description}{ver}{mode}")
@@ -82,6 +85,12 @@ class App:
         """Run `await coro_fn()` on the engine thread (from the settings window)."""
         if self._loop and not self._loop.is_closed():
             self._loop.call_soon_threadsafe(lambda: asyncio.ensure_future(coro_fn()))
+
+    @property
+    def transport_kind(self) -> str | None:
+        """"usb", "ble" or None when not connected."""
+        t = self.transport
+        return t.kind if t is not None else None
 
     def request_icon(self, key: str) -> None:
         if self._loop and not self._loop.is_closed():

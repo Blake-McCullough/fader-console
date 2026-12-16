@@ -80,6 +80,7 @@ class Config:
     buttons: dict[str, str] = field(default_factory=lambda: {
         "5": "previous", "6": "play_pause", "7": "next", "8": "mute_master"})
 
+    show_screens: bool = True           # show what the console's screens are showing on the Faders page (USB)
     poll_interval: float = 0.3          # seconds between reads of the PC's volumes
     check_updates: bool = True          # look for new releases of this app on GitHub
 

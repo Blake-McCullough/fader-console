@@ -226,3 +226,40 @@ def test_console_info():
         await c.handle_line("MODE home")
         assert c.console_version == "0.1.0" and c.mode == "home"
     run(go())
+
+
+def test_console_settings_areas_and_preview():
+    async def go():
+        c, _fake, sent = make()
+        await c.handle_line("HELLO FaderConsole 0.3.0 4")
+        assert "GETSET" in sent and "GETAREAS" in sent
+        for line in ("SET backlight 180", "SET haUrl http://ha.local:8123", "SET hiddenAreas", "INFO ha online",
+                     "INFO wifi My Net", "SETEND", "AREA kitchen 0 Kitchen", "AREA garage 1 Big Garage", "AREAEND"):
+            await c.handle_line(line)
+        s = c.snapshot
+        assert s.settings_loaded and s.console_settings["backlight"] == "180"
+        assert s.console_settings["haUrl"] == "http://ha.local:8123" and s.console_settings["hiddenAreas"] == ""
+        assert s.console_info["wifi"] == "My Net"
+        assert s.areas == (("kitchen", False, "Kitchen"), ("garage", True, "Big Garage"))
+
+        await c.change_setting("mainFlip", True)
+        await c.change_setting("haToken", "secret")
+        assert sent[-2:] == ["SET mainFlip 1", "SET haToken secret"]
+        assert c.snapshot.console_settings["haToken"] == "1"          # the token itself isn't kept
+
+        await c.set_preview(True)
+        await c.set_preview(True)
+        assert sent.count("PREVIEW 1") == 1
+        import base64
+        pixel = (0x001F).to_bytes(2, "little")
+        data = base64.b64encode(bytes([0x80 | 127]) + pixel + bytes([0x80 | 127]) + pixel).decode()   # 258 pixels
+        await c.handle_line(f"SCR 2 2 129 {data}")
+        assert c.screens[2][:2] == (2, 129) and len(c.screens[2][2]) == 2 * 129 * 2
+        await c.set_preview(False)
+        assert sent[-1] == "PREVIEW 0" and not c.screens
+
+        await c.handle_line("RESTART")
+        assert c.snapshot.restarting
+        c.attach(lambda line: asyncio.sleep(0))                      # new connection: settings start again
+        assert not c.settings_loaded and c.console_settings == {} and c.areas == ()
+    run(go())

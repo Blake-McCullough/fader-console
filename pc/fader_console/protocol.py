@@ -65,6 +65,51 @@ def icon(icon_id: str, rgb565: bytes, size: int = 64) -> str:
     return f"ICON {icon_id} {size} {size} {base64.b64encode(rgb565).decode('ascii')}"
 
 
+def get_settings() -> str:
+    return "GETSET"
+
+
+def set_setting(key: str, value) -> str:
+    """One console setting (docs/protocol.md lists the keys). Booleans go as 0/1."""
+    if isinstance(value, bool):
+        value = int(value)
+    text = " ".join(str(value).split())
+    return f"SET {key} {text}".rstrip()
+
+
+def get_areas() -> str:
+    return "GETAREAS"
+
+
+def preview(on: bool) -> str:
+    return f"PREVIEW {1 if on else 0}"
+
+
+def decode_screen(width: int, height: int, data: str) -> bytes | None:
+    """`SCR` pixels -> raw RGB565 (little-endian), width*height*2 bytes. None if it doesn't add up.
+
+    The console run-length codes them: a byte h, then if h < 128, h+1 pixels as they are;
+    if h >= 128, one pixel repeated (h & 127) + 2 times.
+    """
+    try:
+        raw = base64.b64decode(data, validate=True)
+    except (ValueError, TypeError):
+        return None
+    out = bytearray()
+    i, n = 0, len(raw)
+    while i < n:
+        h = raw[i]
+        i += 1
+        if h < 128:
+            k = (h + 1) * 2
+            out += raw[i:i + k]
+            i += k
+        else:
+            out += raw[i:i + 2] * ((h & 127) + 2)
+            i += 2
+    return bytes(out) if len(out) == width * height * 2 else None
+
+
 @dataclass
 class Message:
     kind: str

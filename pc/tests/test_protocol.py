@@ -53,3 +53,48 @@ def test_idle_channel_and_note():
     assert protocol.note(2, "none running") == "NOTE 2 none running"
     assert protocol.note(3, "") == "NOTE 3"
     assert len(protocol.note(1, "x" * 40)) == len("NOTE 1 ") + 13
+
+
+def _rle(pixels):
+    """The console's run-length coding (PcSettings.cpp), for the tests."""
+    out, i, n = bytearray(), 0, len(pixels)
+    while i < n:
+        run = 1
+        while i + run < n and run < 129 and pixels[i + run] == pixels[i]:
+            run += 1
+        if run >= 3:
+            out += bytes([0x80 | (run - 2)]) + pixels[i].to_bytes(2, "little")
+            i += run
+            continue
+        start, lit = i, 0
+        while i < n and lit < 128:
+            if i + 2 < n and pixels[i] == pixels[i + 1] == pixels[i + 2]:
+                break
+            i += 1
+            lit += 1
+        out += bytes([lit - 1]) + b"".join(p.to_bytes(2, "little") for p in pixels[start:start + lit])
+    return out
+
+
+def test_settings_messages():
+    assert protocol.get_settings() == "GETSET"
+    assert protocol.set_setting("backlight", 200) == "SET backlight 200"
+    assert protocol.set_setting("mainFlip", True) == "SET mainFlip 1"
+    assert protocol.set_setting("haUrl", "") == "SET haUrl"
+    assert protocol.set_setting("hiddenAreas", "a,b\nc") == "SET hiddenAreas a,b c"
+    assert protocol.get_areas() == "GETAREAS"
+    assert protocol.preview(True) == "PREVIEW 1" and protocol.preview(False) == "PREVIEW 0"
+
+
+def test_screen_decode_round_trip():
+    import base64
+    import random
+    random.seed(3)
+    w, h = 80, 160
+    px = [0] * 300 + [random.randrange(65536) for _ in range(500)] + [0xF800] * 1000
+    px += [random.choice([1, 2]) for _ in range(w * h - len(px))]
+    data = base64.b64encode(_rle(px)).decode()
+    raw = protocol.decode_screen(w, h, data)
+    assert raw == b"".join(p.to_bytes(2, "little") for p in px)
+    assert protocol.decode_screen(w, h + 1, data) is None          # wrong size
+    assert protocol.decode_screen(w, h, "not base64!") is None

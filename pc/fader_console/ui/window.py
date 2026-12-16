@@ -6,12 +6,12 @@ import copy
 import time
 
 from PySide6.QtCore import QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QCloseEvent, QColor, QIcon, QMouseEvent, QPainter, QPaintEvent
+from PySide6.QtGui import QCloseEvent, QColor, QIcon, QImage, QMouseEvent, QPainter, QPaintEvent, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame,
                                QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
-                               QPushButton, QRadioButton, QScrollArea, QStackedWidget, QTabBar, QTableWidget,
-                               QTableWidgetItem, QVBoxLayout, QWidget)
+                               QPushButton, QRadioButton, QScrollArea, QSlider, QSpinBox, QStackedWidget, QTabBar,
+                               QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from .. import __version__, autostart
 from .. import updater as upd
@@ -247,6 +247,51 @@ class FaderCard(QFrame):
             self.page.win.show_group(kind, gid)
 
 
+class ScreensStrip(QWidget):
+    """What the console's screens are showing right now (the console sends them over USB)."""
+    HEIGHT = 128
+
+    def __init__(self) -> None:
+        super().__init__()
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 6, 0, 6)
+        lay.setSpacing(10)
+        title = QLabel("On the console")
+        title.setObjectName("small")
+        lay.addWidget(title)
+        self.labels = [QLabel() for _ in range(NUM_FADERS + 1)]     # 0 = main screen, 1-4 = fader screens
+        for i, lab in enumerate(self.labels):
+            lab.setToolTip("Main screen" if i == 0 else f"Fader {i}")
+            lab.setFixedHeight(self.HEIGHT)
+            lay.addWidget(lab)
+        self.note = hint("")
+        lay.addWidget(self.note, 1)
+        self.version = -1
+
+    def message(self, text: str) -> None:
+        for lab in self.labels:
+            lab.hide()
+        self.note.setText(text)
+        self.note.show()
+        self.version = -1
+
+    def update_from(self, controller) -> None:
+        if controller.screen_version == self.version:
+            return
+        self.version = controller.screen_version
+        self.note.hide()
+        screens = controller.screens
+        for n, lab in enumerate(self.labels):
+            item = screens.get(n)
+            if not item:
+                lab.hide()
+                continue
+            w, h, pixels = item
+            img = QImage(pixels, w, h, w * 2, QImage.Format.Format_RGB16).copy()
+            lab.setPixmap(QPixmap.fromImage(img).scaledToHeight(self.HEIGHT, Qt.TransformationMode.SmoothTransformation))
+            lab.show()
+
+
 class FadersPage(Page):
     def __init__(self, win: "MainWindow") -> None:
         super().__init__(win)
@@ -282,6 +327,9 @@ class FadersPage(Page):
         row.addWidget(show)
         lay.addLayout(row)
 
+        self.strip = ScreensStrip()
+        lay.addWidget(self.strip)
+
         cards = QHBoxLayout()
         cards.setSpacing(12)
         self.cards = [FaderCard(self, i) for i in range(NUM_FADERS)]
@@ -291,8 +339,14 @@ class FadersPage(Page):
 
         self.extra = QCheckBox("Put apps that aren't on any fader on extra pages after these")
         self.extra.toggled.connect(self._extra)
+        self.show_screens = QCheckBox("Show the console's screens here (over USB)")
+        self.show_screens.toggled.connect(self._show_screens)
         lay.addSpacing(6)
-        lay.addWidget(self.extra)
+        bottom = QHBoxLayout()
+        bottom.addWidget(self.extra)
+        bottom.addStretch(1)
+        bottom.addWidget(self.show_screens)
+        lay.addLayout(bottom)
         self.reload()
 
     def reload(self) -> None:
@@ -307,6 +361,9 @@ class FadersPage(Page):
         self.extra.blockSignals(True)
         self.extra.setChecked(self.cfg.extra_pages)
         self.extra.blockSignals(False)
+        self.show_screens.blockSignals(True)
+        self.show_screens.setChecked(self.cfg.show_screens)
+        self.show_screens.blockSignals(False)
         self.live()
 
     def current_faders(self) -> list[dict]:
@@ -328,6 +385,28 @@ class FadersPage(Page):
         if extra:
             text += f"  ·  {extra} extra page{'s' if extra > 1 else ''} of other apps"
         self.where.setText(text)
+        self._live_strip(snap)
+
+    def _live_strip(self, snap) -> None:
+        if not (self.cfg.show_screens and snap.attached):
+            self.strip.hide()
+            return
+        self.strip.show()
+        if self.app.transport_kind != "usb":
+            self.strip.message("The screen preview works when the console is plugged in over USB.")
+        elif not self.app.controller.screens:
+            self.strip.message("Waiting for the console's screens… (this needs console firmware 0.3 or newer)"
+                               if not snap.settings_loaded else "Waiting for the console's screens…")
+        else:
+            self.strip.update_from(self.app.controller)
+
+    def preview_wanted(self) -> bool:
+        return self.cfg.show_screens and self.app.transport_kind == "usb"
+
+    def _show_screens(self, on: bool) -> None:
+        self.cfg.show_screens = on
+        self.save()
+        self.live()
 
     def set_slot(self, index: int, slot: dict) -> None:
         pages = copy.deepcopy(self.cfg.pages)
@@ -805,6 +884,292 @@ class AppsPage(Page):
 
 # ------------------------------------------------------------------------------- console
 
+MAIN_SCREENS = [("0", "3.2\" · 240×320 (ILI9341)"), ("1", "3.5\" · 320×480 (ST7796)")]
+
+
+def _console_note(page: "Page", snap, started: float) -> str:
+    """Why the console's settings can't be shown, or "" when they can."""
+    if not snap.attached:
+        return "Connect the console to change these."
+    if snap.restarting:
+        return "The console is restarting…"
+    if not snap.settings_loaded:
+        if time.monotonic() - started > 4:
+            return ("The console's firmware is too old for this. Update it from the console's menu "
+                    "(hold the encoder → Check for updates).")
+        return "Reading the console's settings…"
+    return ""
+
+
+class ConsoleSettingsBox(QWidget):
+    """The console's own settings, changed over the USB / Bluetooth link."""
+
+    def __init__(self, page: "ConsolePage") -> None:
+        super().__init__()
+        self.app = page.app
+        self.shown: dict[str, str] = {}
+        self.timers: dict[str, QTimer] = {}
+        self.attached_at = 0.0
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.note = hint("")
+        lay.addWidget(self.note)
+        self.form = QWidget()
+        grid = QGridLayout(self.form)
+        grid.setContentsMargins(0, 4, 0, 0)
+        grid.setHorizontalSpacing(14)
+        grid.setColumnStretch(1, 1)
+        rows = 0
+
+        def add(label: str, widget: QWidget) -> None:
+            nonlocal rows
+            if label:
+                grid.addWidget(QLabel(label), rows, 0)
+                grid.addWidget(widget, rows, 1)
+            else:
+                grid.addWidget(widget, rows, 0, 1, 2)
+            rows += 1
+
+        self.backlight = self._slider("backlight", 10, 255)
+        add("Screen brightness", self.backlight)
+        self.main = QComboBox()
+        for value, text in MAIN_SCREENS:
+            self.main.addItem(text, value)
+        self.main.currentIndexChanged.connect(self._main_screen)
+        add("Main screen", self.main)
+        self.checks: dict[str, QCheckBox] = {}
+        for key, text in (("mainInvert", "Main screen colours inverted (3.5\" IPS screens usually need this)"),
+                          ("mainFlip", "Main screen upside down"),
+                          ("faderInvert", "Fader screen colours inverted (most 0.96\" screens need this)")):
+            add("", self._check(key, text))
+        self.leds = self._spin("ledCount", 0, 200)
+        add("RGB LEDs on the strip", self.leds)
+        self.led_bright = self._slider("ledBrightness", 0, 255)
+        add("LED brightness", self.led_bright)
+        self.enc = self._spin("encSteps", 1, 8)
+        self.enc.setToolTip("4 for most EC11 encoders; 2 if it skips")
+        add("Encoder steps per click", self.enc)
+        add("", self._check("bluetooth", "Bluetooth link to the PC"))
+        add("", self._check("autoUpdate", "Install console firmware updates automatically"))
+        lay.addWidget(self.form)
+        self.widgets: dict[str, QWidget] = {"backlight": self.backlight, "ledBrightness": self.led_bright,
+                                            "ledCount": self.leds, "encSteps": self.enc, **self.checks}
+
+    # building blocks: each sends its value to the console a moment after it stops changing
+    def _later(self, key: str, value_fn) -> None:
+        t = self.timers.get(key)
+        if t is None:
+            t = QTimer(self)
+            t.setSingleShot(True)
+            t.setInterval(350)
+            t.timeout.connect(lambda: self._send(key, value_fn()))
+            self.timers[key] = t
+        t.start()
+
+    def _slider(self, key: str, lo: int, hi: int) -> QSlider:
+        s = QSlider(Qt.Orientation.Horizontal)
+        s.setRange(lo, hi)
+        s.valueChanged.connect(lambda _: self._later(key, s.value))
+        return s
+
+    def _spin(self, key: str, lo: int, hi: int) -> QSpinBox:
+        s = QSpinBox()
+        s.setRange(lo, hi)
+        s.setMaximumWidth(110)
+        s.valueChanged.connect(lambda _: self._later(key, s.value))
+        return s
+
+    def _check(self, key: str, text: str) -> QCheckBox:
+        c = QCheckBox(text)
+        c.toggled.connect(lambda on: self._toggled(key, on))
+        self.checks[key] = c
+        return c
+
+    def _toggled(self, key: str, on: bool) -> None:
+        if key == "bluetooth" and not on and self.app.transport_kind == "ble":
+            if QMessageBox.question(self, "Bluetooth", "You're connected over Bluetooth, so turning it off "
+                                    "disconnects this PC until the console is plugged in over USB. Turn it off?") \
+                    != QMessageBox.StandardButton.Yes:
+                self.shown.pop(key, None)        # put the tick back on the next refresh
+                return
+        self._send(key, on)
+
+    def _main_screen(self, _index: int) -> None:
+        value = self.main.currentData()
+        if value == self.shown.get("mainScreen"):
+            return
+        if QMessageBox.question(self, "Main screen", "The console restarts to switch its main screen. "
+                                "Switch now?") != QMessageBox.StandardButton.Yes:
+            self.shown.pop("mainScreen", None)
+            return
+        self._send("mainScreen", value)
+
+    def _send(self, key: str, value) -> None:
+        self.shown[key] = str(int(value) if isinstance(value, bool) else value)
+        self.app.call(lambda: self.app.controller.change_setting(key, value))
+
+    # ------------------------------------------------------------ showing the console's values
+    def update_from(self, snap) -> None:
+        if not snap.attached:
+            self.attached_at = 0.0
+            self.shown.clear()
+        elif not self.attached_at:
+            self.attached_at = time.monotonic()
+        note = _console_note(self, snap, self.attached_at)
+        self.note.setText(note)
+        self.note.setVisible(bool(note))
+        self.form.setVisible(not note)
+        if note:
+            return
+        for key, value in snap.console_settings.items():
+            if self.shown.get(key) == value or (key in self.timers and self.timers[key].isActive()):
+                continue
+            w = self.widgets.get(key) if key != "mainScreen" else self.main
+            if w is None:
+                continue
+            w.blockSignals(True)
+            try:
+                if isinstance(w, QCheckBox):
+                    w.setChecked(value == "1")
+                elif isinstance(w, QComboBox):
+                    w.setCurrentIndex(max(0, w.findData(value)))
+                elif isinstance(w, (QSlider, QSpinBox)) and not w.hasFocus() and not getattr(w, "isSliderDown", lambda: False)():
+                    w.setValue(int(value or 0))
+                else:
+                    continue
+            except ValueError:
+                continue
+            finally:
+                w.blockSignals(False)
+            self.shown[key] = value
+
+
+class SmartHomeBox(QWidget):
+    """Home Assistant address, token and which areas show on the console (smart home mode)."""
+
+    def __init__(self, page: "ConsolePage") -> None:
+        super().__init__()
+        self.app = page.app
+        self.attached_at = 0.0
+        self.areas_shown: tuple | None = None
+        self.hidden_shown: str | None = None
+        self.areas_edited = False
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.note = hint("")
+        lay.addWidget(self.note)
+        self.form = QWidget()
+        f = QVBoxLayout(self.form)
+        f.setContentsMargins(0, 0, 0, 0)
+        self.status = QLabel()
+        self.status.setObjectName("small")
+        f.addWidget(self.status)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(14)
+        grid.setColumnStretch(1, 1)
+        self.url = QLineEdit()
+        self.url.setPlaceholderText("http://homeassistant.local:8123")
+        self.token = QLineEdit()
+        self.token.setEchoMode(QLineEdit.EchoMode.Password)
+        grid.addWidget(QLabel("Home Assistant address"), 0, 0)
+        grid.addWidget(self.url, 0, 1)
+        grid.addWidget(QLabel("Long-lived access token"), 1, 0)
+        grid.addWidget(self.token, 1, 1)
+        f.addLayout(grid)
+        f.addWidget(hint("Make a token in Home Assistant: your profile → Security → Long-lived access tokens."))
+        f.addSpacing(6)
+        f.addWidget(QLabel("Areas shown on the console"))
+        self.list = QListWidget()
+        self.list.setMinimumHeight(110)
+        self.list.setMaximumHeight(220)
+        self.list.itemChanged.connect(self._area_ticked)
+        f.addWidget(self.list)
+        row = QHBoxLayout()
+        save = QPushButton("Save smart home settings")
+        save.setObjectName("primary")
+        save.clicked.connect(self._save)
+        refresh = QPushButton("Refresh areas")
+        refresh.clicked.connect(lambda: self.app.call(self.app.controller.reload_console_settings))
+        row.addWidget(save)
+        row.addWidget(refresh)
+        row.addStretch(1)
+        f.addLayout(row)
+        lay.addWidget(self.form)
+
+    def _area_ticked(self, _item) -> None:
+        self.areas_edited = True
+
+    def _hidden_now(self) -> str:
+        ids = []
+        for i in range(self.list.count()):
+            it = self.list.item(i)
+            aid = it.data(Qt.ItemDataRole.UserRole)
+            if aid and it.checkState() != Qt.CheckState.Checked:
+                ids.append(aid)
+        return ",".join(ids)
+
+    def _save(self) -> None:
+        snap = self.app.controller.snapshot
+        changes = []
+        url = self.url.text().strip()
+        if url != snap.console_settings.get("haUrl", ""):
+            changes.append(("haUrl", url))
+        if self.token.text().strip():
+            changes.append(("haToken", self.token.text().strip()))
+            self.token.clear()
+        if self.areas_edited:
+            hidden = self._hidden_now()
+            if hidden != snap.console_settings.get("hiddenAreas", ""):
+                changes.append(("hiddenAreas", hidden))
+            self.areas_edited = False
+
+        async def send_all():
+            for key, value in changes:
+                await self.app.controller.change_setting(key, value)
+        if changes:
+            self.app.call(send_all)
+
+    def update_from(self, snap) -> None:
+        if not snap.attached:
+            self.attached_at = 0.0
+            self.areas_shown = None
+        elif not self.attached_at:
+            self.attached_at = time.monotonic()
+        note = _console_note(self, snap, self.attached_at)
+        self.note.setText(note)
+        self.note.setVisible(bool(note))
+        self.form.setVisible(not note)
+        if note:
+            return
+        cs, info = snap.console_settings, snap.console_info
+        ha = {"online": "connected", "offline": "can't reach it right now", "off": "not set up"}.get(
+            info.get("ha", ""), "…")
+        wifi = info.get("wifi", "-")
+        wifi_text = "not connected" if wifi in ("", "-") else f"{wifi} ({info.get('ip', '')})"
+        self.status.setText(f"Home Assistant: {ha}   ·   Console Wi-Fi: {wifi_text}")
+        if not self.url.hasFocus() and self.url.text() != cs.get("haUrl", "") and not self.url.isModified():
+            self.url.setText(cs.get("haUrl", ""))
+        self.token.setPlaceholderText("(saved: leave blank to keep it)" if cs.get("haToken") == "1"
+                                      else "paste the token here")
+        hidden = cs.get("hiddenAreas", "")
+        if not self.areas_edited and (snap.areas != self.areas_shown or hidden != self.hidden_shown):
+            self.areas_shown, self.hidden_shown = snap.areas, hidden
+            hide = set(filter(None, hidden.split(",")))
+            self.list.blockSignals(True)
+            self.list.clear()
+            for aid, _was_hidden, name in snap.areas:
+                it = QListWidgetItem(name)
+                it.setData(Qt.ItemDataRole.UserRole, aid)
+                it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                it.setCheckState(Qt.CheckState.Unchecked if aid in hide else Qt.CheckState.Checked)
+                self.list.addItem(it)
+            if not snap.areas:
+                it = QListWidgetItem("No areas yet: the console lists them once it's connected to Home Assistant.")
+                it.setFlags(Qt.ItemFlag.NoItemFlags)
+                self.list.addItem(it)
+            self.list.blockSignals(False)
+
+
 class ConsolePage(Page):
     def __init__(self, win: "MainWindow") -> None:
         super().__init__(win)
@@ -846,6 +1211,16 @@ class ConsolePage(Page):
         lay.addLayout(row)
         lay.addWidget(hint("Over Bluetooth the console only talks to the first PC that connects. To move it to "
                            "another PC, use “Pair new PC” in the console's menu (hold the encoder)."))
+        lay.addSpacing(16)
+
+        lay.addWidget(QLabel("<b>Console settings</b>"))
+        self.settings_box = ConsoleSettingsBox(self)
+        lay.addWidget(self.settings_box)
+        lay.addSpacing(16)
+
+        lay.addWidget(QLabel("<b>Smart home</b>"))
+        self.home_box = SmartHomeBox(self)
+        lay.addWidget(self.home_box)
         lay.addSpacing(16)
 
         lay.addWidget(QLabel("<b>Buttons</b>"))
@@ -900,6 +1275,8 @@ class ConsolePage(Page):
         if snap.attached and snap.mode == "home":
             lines.append("The console is in smart home mode: switch it to PC volume in its menu.")
         self.state.setText("\n".join(lines))
+        self.settings_box.update_from(snap)
+        self.home_box.update_from(snap)
 
     def _mode(self, button) -> None:
         self.cfg.transport = button.property("value")
@@ -1050,6 +1427,7 @@ class MainWindow(QMainWindow):
         self.nav.currentRowChanged.connect(self._go)
         self.nav.setCurrentRow(0)
 
+        self.preview_on = False
         self.status = QLabel()
         self.statusBar().addWidget(self.status, 1)
         self.timer = QTimer(self)
@@ -1066,6 +1444,11 @@ class MainWindow(QMainWindow):
         self.groups[kind].select(gid)
 
     def _tick(self) -> None:
+        # the console only streams its screens while they're on show here
+        want = self.isVisible() and self.stack.currentWidget() is self.faders and self.faders.preview_wanted()
+        if want != self.preview_on:
+            self.preview_on = want
+            self.app.call(lambda: self.app.controller.set_preview(want))
         if not self.isVisible():
             return
         self.status.setText(self.app.status)

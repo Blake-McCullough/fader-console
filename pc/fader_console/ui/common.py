@@ -43,10 +43,10 @@ QLineEdit:focus, QComboBox:focus {{ border-color: {ACCENT}; }}
 QListWidget, QTableWidget {{ background: {PANEL}; border: 1px solid #2E323B; border-radius: 8px; }}
 QListWidget::item {{ padding: 4px; }}
 QListWidget::item:selected, QTableWidget::item:selected {{ background: #2B3C52; color: white; }}
-QCheckBox::indicator, QRadioButton::indicator {{ width: 16px; height: 16px; border: 1px solid #4A505B;
+QCheckBox::indicator, QRadioButton::indicator, QListWidget::indicator {{ width: 16px; height: 16px; border: 1px solid #4A505B;
     background: {PANEL2}; border-radius: 4px; }}
 QRadioButton::indicator {{ border-radius: 9px; }}
-QCheckBox::indicator:checked, QRadioButton::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; }}
+QCheckBox::indicator:checked, QRadioButton::indicator:checked, QListWidget::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; }}
 QCheckBox::indicator:hover, QRadioButton::indicator:hover {{ border-color: {ACCENT}; }}
 QStatusBar QLabel {{ padding-left: 10px; }}
 QHeaderView::section {{ background: {PANEL}; color: {MUTED}; border: none; padding: 6px; }}
@@ -61,6 +61,11 @@ QMenu::item:disabled {{ color: {MUTED}; }}
 QCheckBox, QRadioButton {{ spacing: 8px; }}
 QStatusBar {{ background: {PANEL}; color: {MUTED}; }}
 QScrollArea {{ border: none; background: transparent; }}
+QSpinBox {{ background: {PANEL2}; border: 1px solid #353A44; border-radius: 6px; padding: 4px 8px; }}
+QSpinBox:focus {{ border-color: {ACCENT}; }}
+QSlider::groove:horizontal {{ height: 4px; background: #353A44; border-radius: 2px; }}
+QSlider::sub-page:horizontal {{ background: {ACCENT}; border-radius: 2px; }}
+QSlider::handle:horizontal {{ background: {TEXT}; width: 14px; height: 14px; margin: -5px 0; border-radius: 7px; }}
 """
 
 

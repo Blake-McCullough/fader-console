@@ -96,3 +96,73 @@ def test_new_joined_group(window, monkeypatch):
     pump()
     assert cfg.joined[0]["name"] == "Music" and cfg.joined[0]["apps"] == ["spotify.exe", "game.exe"]
     assert page.apps.count() == 2
+
+
+CONSOLE_LINES = ("HELLO FaderConsole 0.3.0 4", "SET backlight 120", "SET mainScreen 0", "SET mainInvert 0",
+                 "SET mainFlip 0", "SET faderInvert 1", "SET ledCount 8", "SET ledBrightness 40", "SET encSteps 4",
+                 "SET bluetooth 1", "SET autoUpdate 1", "SET haUrl http://ha:8123", "SET haToken 1",
+                 "SET hiddenAreas garage", "INFO ha online", "INFO wifi Home", "INFO ip 10.0.0.5", "SETEND",
+                 "AREA kitchen 0 Kitchen", "AREA garage 1 Garage", "AREAEND")
+
+
+def test_console_settings_and_smart_home(window):
+    w, app, cfg, pump = window
+    sent = []
+
+    async def fake_send(line):
+        sent.append(line)
+
+    async def feed():
+        app.controller.attach(fake_send)
+        for line in CONSOLE_LINES:
+            await app.controller.handle_line(line)
+    app.call(feed)
+    pump()
+    w.nav.setCurrentRow(4)
+    pump(4)
+    box, home = w.console.settings_box, w.console.home_box
+    assert not box.form.isHidden() and box.backlight.value() == 120
+    assert box.checks["faderInvert"].isChecked() and not box.checks["mainFlip"].isChecked()
+    assert box.leds.value() == 8 and box.main.currentData() == "0"
+    assert home.url.text() == "http://ha:8123" and "Home" in home.status.text()
+    assert home.list.count() == 2
+    assert home.list.item(0).checkState() == Qt.CheckState.Checked
+    assert home.list.item(1).checkState() == Qt.CheckState.Unchecked
+
+    box.checks["mainFlip"].setChecked(True)
+    pump()
+    assert "SET mainFlip 1" in sent
+    box.leds.setValue(12)
+    pump(8)
+    assert "SET ledCount 12" in sent
+    home.list.item(1).setCheckState(Qt.CheckState.Checked)
+    home.token.setText("abc")
+    home._save()
+    pump()
+    assert "SET hiddenAreas" in sent and "SET haToken abc" in sent and home.token.text() == ""
+
+
+def test_screen_strip_shows_previews(window):
+    w, app, cfg, pump = window
+    import base64
+
+    async def fake_send(line):
+        pass
+
+    pixel = (0xF800).to_bytes(2, "little")
+    small = base64.b64encode(bytes([0x80 | 127]) + pixel).decode()            # 129 red pixels
+
+    async def feed():
+        app.controller.attach(fake_send)
+        for line in CONSOLE_LINES[:1] + ("SETEND", f"SCR 1 1 129 {small}", f"SCR 0 1 129 {small}"):
+            await app.controller.handle_line(line)
+    app.call(feed)
+    pump()
+    w.nav.setCurrentRow(0)
+    app.transport = type("T", (), {"kind": "usb"})()          # pretend it's on USB
+    pump(4)
+    strip = w.faders.strip
+    assert not strip.isHidden()
+    assert not strip.labels[0].isHidden() and not strip.labels[1].isHidden() and strip.labels[2].isHidden()
+    assert strip.labels[1].pixmap().height() == strip.HEIGHT
+    app.transport = None

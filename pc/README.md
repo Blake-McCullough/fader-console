@@ -67,6 +67,15 @@ The **Apps** page lists every app seen so far. There you can:
 | Buttons 1–4 | mute / unmute what's on that fader |
 | Buttons 5 and up | your choice under **Console** (default: previous track, play/pause, next track, mute master) |
 
+## The console's own settings
+
+With the console connected (firmware 0.3 or newer), the **Console** page also changes the console itself. These are saved on the console, not on the PC:
+
+- **Console settings:** screen brightness, which main screen is fitted (3.2" or 3.5"; the console restarts to switch), colour inversion and flip, how many RGB LEDs and how bright, encoder steps per click, Bluetooth on or off, and automatic firmware updates.
+- **Smart home:** the Home Assistant address and token, and which areas show on the console in smart home mode (untick an area to hide it, then **Save**). The console's Wi-Fi and Home Assistant status are shown above. The token is never sent back to the PC: leave the box blank to keep the saved one.
+
+On the **Faders** page, **Show the console's screens here** shows what the console's five screens are showing right now. This only works over USB, because Bluetooth is too slow for pictures.
+
 ## Settings file
 
 Everything in the window is saved in:
