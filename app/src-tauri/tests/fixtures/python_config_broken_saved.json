@@ -1,0 +1,119 @@
+{
+  "transport": "ble",
+  "use_bluetooth": true,
+  "serial_port": "",
+  "ble_address": "",
+  "pages": [
+    {
+      "name": "Page 2",
+      "faders": [
+        {
+          "type": "master"
+        },
+        {
+          "type": "empty"
+        },
+        {
+          "type": "empty"
+        },
+        {
+          "type": "app",
+          "app": "Spotify.exe"
+        }
+      ]
+    },
+    {
+      "name": "Page 3",
+      "faders": [
+        {
+          "type": "empty"
+        },
+        {
+          "type": "empty"
+        },
+        {
+          "type": "empty"
+        },
+        {
+          "type": "empty"
+        }
+      ]
+    },
+    {
+      "name": "7",
+      "faders": [
+        {
+          "type": "empty"
+        },
+        {
+          "type": "collection",
+          "id": "games",
+          "color": "FF0000"
+        },
+        {
+          "type": "empty"
+        },
+        {
+          "type": "empty"
+        }
+      ]
+    }
+  ],
+  "extra_pages": true,
+  "joined": [
+    {
+      "id": "j000001",
+      "name": "Group",
+      "apps": [
+        "discord.exe",
+        "5"
+      ],
+      "color": ""
+    },
+    {
+      "id": "j000002",
+      "name": "Two",
+      "apps": [
+        "a",
+        "b"
+      ],
+      "color": ""
+    }
+  ],
+  "collections": [
+    {
+      "id": "games",
+      "name": "Games",
+      "apps": [],
+      "color": "",
+      "folders": []
+    },
+    {
+      "id": "c000001",
+      "name": "Mine",
+      "apps": [
+        "a.exe"
+      ],
+      "color": "00FF00",
+      "folders": [
+        "D:\\Games",
+        "3"
+      ]
+    }
+  ],
+  "hidden": [],
+  "names": {},
+  "colors": {},
+  "known_apps": {},
+  "buttons": {
+    "5": "previous",
+    "6": "play_pause",
+    "7": "next",
+    "8": "mute_master"
+  },
+  "knob": "master",
+  "knob_step": 4,
+  "show_screens": true,
+  "poll_interval": 0.3,
+  "check_updates": true
+}

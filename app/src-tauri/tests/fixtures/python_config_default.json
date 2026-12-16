@@ -1,0 +1,61 @@
+{
+  "transport": "auto",
+  "use_bluetooth": true,
+  "serial_port": "",
+  "ble_address": "",
+  "pages": [
+    {
+      "name": "Main",
+      "faders": [
+        {
+          "type": "auto"
+        },
+        {
+          "type": "auto"
+        },
+        {
+          "type": "auto"
+        },
+        {
+          "type": "auto"
+        }
+      ]
+    }
+  ],
+  "extra_pages": true,
+  "joined": [],
+  "collections": [
+    {
+      "id": "games",
+      "name": "Games",
+      "apps": [],
+      "color": "",
+      "folders": [
+        "steamapps",
+        "Epic Games",
+        "Riot Games",
+        "GOG Galaxy/Games",
+        "EA Games",
+        "Ubisoft Game Launcher/games",
+        "XboxGames",
+        "Games/Heroic",
+        "lutris"
+      ]
+    }
+  ],
+  "hidden": [],
+  "names": {},
+  "colors": {},
+  "known_apps": {},
+  "buttons": {
+    "5": "previous",
+    "6": "play_pause",
+    "7": "next",
+    "8": "mute_master"
+  },
+  "knob": "master",
+  "knob_step": 2,
+  "show_screens": true,
+  "poll_interval": 0.3,
+  "check_updates": true
+}

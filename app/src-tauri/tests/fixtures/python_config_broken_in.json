@@ -1,0 +1,80 @@
+{
+  "pages": [
+    "not a page",
+    {
+      "faders": [
+        {
+          "type": "master"
+        },
+        {
+          "type": "bogus"
+        },
+        "x",
+        {
+          "type": "app",
+          "app": "Spotify.exe"
+        },
+        {
+          "type": "auto"
+        },
+        {
+          "type": "auto"
+        }
+      ]
+    },
+    {
+      "name": "",
+      "faders": null
+    },
+    {
+      "name": 7,
+      "faders": [
+        {
+          "app": "x"
+        },
+        {
+          "type": "collection",
+          "id": "games",
+          "color": "FF0000"
+        }
+      ]
+    }
+  ],
+  "joined": [
+    {
+      "id": "j000001",
+      "apps": [
+        "Discord.EXE",
+        5
+      ],
+      "color": null
+    },
+    "junk",
+    {
+      "id": "j000002",
+      "name": "Two",
+      "apps": "ab",
+      "extra": true
+    }
+  ],
+  "collections": [
+    {
+      "id": "games",
+      "name": "Games"
+    },
+    {
+      "id": "c000001",
+      "name": "Mine",
+      "folders": [
+        "D:\\Games",
+        3
+      ],
+      "apps": [
+        "A.EXE"
+      ],
+      "color": "00FF00"
+    }
+  ],
+  "knob_step": 4,
+  "transport": "ble"
+}

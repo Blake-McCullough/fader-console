@@ -1,0 +1,135 @@
+{
+  "transport": "usb",
+  "use_bluetooth": true,
+  "serial_port": "COM5",
+  "ble_address": "AA:BB:CC:DD:EE:FF",
+  "pages": [
+    {
+      "name": "Main",
+      "faders": [
+        {
+          "type": "master"
+        },
+        {
+          "type": "app",
+          "app": "spotify.exe",
+          "note": "kept inside a slot"
+        },
+        {
+          "type": "joined",
+          "id": "j1a2b3c"
+        },
+        {
+          "type": "collection",
+          "id": "games"
+        }
+      ]
+    },
+    {
+      "name": "M\u00fasica y m\u00e1s",
+      "faders": [
+        {
+          "type": "auto"
+        },
+        {
+          "type": "empty"
+        },
+        {
+          "type": "app",
+          "app": "firefox.exe"
+        },
+        {
+          "type": "auto"
+        }
+      ]
+    }
+  ],
+  "extra_pages": false,
+  "joined": [
+    {
+      "id": "j1a2b3c",
+      "name": "Chat",
+      "apps": [
+        "discord.exe",
+        "teamspeak3.exe"
+      ],
+      "color": "FF5A7A"
+    }
+  ],
+  "collections": [
+    {
+      "id": "games",
+      "name": "Games",
+      "apps": [
+        "minecraft.exe"
+      ],
+      "color": "",
+      "folders": [
+        "steamapps",
+        "Epic Games",
+        "Riot Games",
+        "GOG Galaxy/Games",
+        "EA Games",
+        "Ubisoft Game Launcher/games",
+        "XboxGames",
+        "Games/Heroic",
+        "lutris",
+        "D:\\Spiele"
+      ]
+    },
+    {
+      "id": "c0f1e2d",
+      "name": "Browsers",
+      "apps": [
+        "firefox.exe",
+        "chrome.exe"
+      ],
+      "color": "3DE0D0",
+      "folders": []
+    }
+  ],
+  "hidden": [
+    "system",
+    "nvcontainer.exe"
+  ],
+  "names": {
+    "spotify.exe": "Music",
+    "firefox.exe": "F\u00edrefox \ud83e\udd8a"
+  },
+  "colors": {
+    "master": "3DA5FF",
+    "spotify.exe": "1ED760"
+  },
+  "known_apps": {
+    "spotify.exe": {
+      "name": "Spotify",
+      "path": "C:\\Users\\b\\AppData\\Roaming\\Spotify\\Spotify.exe",
+      "icon": "C:\\Users\\b\\AppData\\Roaming\\Spotify\\Spotify.exe"
+    },
+    "discord.exe": {
+      "name": "Discord",
+      "path": "C:\\Users\\b\\AppData\\Local\\Discord\\app-1.0.9\\Discord.exe",
+      "icon": "C:\\Users\\b\\AppData\\Local\\Discord\\app-1.0.9\\Discord.exe"
+    },
+    "system": {
+      "name": "System",
+      "extra": 1
+    },
+    "valorant.exe": {
+      "name": "Valorant",
+      "path": "C:/Riot Games/VALORANT/live/VALORANT.exe"
+    }
+  },
+  "buttons": {
+    "5": "previous",
+    "6": "play_pause",
+    "7": "next",
+    "8": "mute_master",
+    "9": "page_next"
+  },
+  "knob": "pages",
+  "knob_step": 5,
+  "show_screens": false,
+  "poll_interval": 0.25,
+  "check_updates": false
+}
