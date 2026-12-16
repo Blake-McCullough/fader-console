@@ -100,6 +100,7 @@ class Controller:
         self.page = 0
         self.sent = [Sent() for _ in range(N)]
         self._page_text: str | None = None
+        self._master_sent: tuple | None = None       # (volume, muted) last sent with MASTER, or ("off",)
         self.mode = "pc"
         self.console_version: str | None = None
         self._icon_jobs: set[str] = set()
@@ -124,6 +125,7 @@ class Controller:
         self._send = send
         self.sent = [Sent() for _ in range(N)]
         self._page_text = None
+        self._master_sent = None
         self.console_version = None
         self.console_settings = {}
         self.console_info = {}
@@ -246,6 +248,7 @@ class Controller:
         if text != self._page_text:
             self._page_text = text
             await self.send(text)
+        await self._send_master()
 
         now = time.monotonic()
         for i, r in enumerate(page.faders):
@@ -282,6 +285,48 @@ class Controller:
                 old.color = color
                 await self.send(protocol.color(n, color))
 
+    async def _send_master(self) -> None:
+        """Keep the main screen's master dial up to date (only while the knob sets the master volume)."""
+        m = self.sessions.get(MASTER)
+        if self.config.knob == "master" and m is not None:
+            want: tuple = (max(0, min(100, round(m.volume * 100))), bool(m.muted))
+        else:
+            want = ("off",)
+        if want == self._master_sent:
+            return
+        if self._master_sent is None and want == ("off",):
+            self._master_sent = want                     # never turned it on for this console
+            return
+        self._master_sent = want
+        await self.send(protocol.master(None) if want == ("off",) else protocol.master(*want))
+
+    async def turn_master(self, clicks: int) -> None:
+        """The knob was turned: master volume up / down."""
+        m = self.sessions.get(MASTER)
+        if m is None or not clicks:
+            return
+        step = max(1, min(20, int(self.config.knob_step or 2)))
+        value = max(0, min(100, round(m.volume * 100) + clicks * step))
+        m.volume = value / 100
+        try:
+            await self.audio.call(lambda b: b.set_volume(MASTER, value / 100))
+        except Exception as e:
+            log.warning("set master volume failed: %s", e)
+        self._snap()
+        await self._send_master()
+        # a fader showing the master volume follows too
+        for i, r in enumerate(self.visible):
+            if r is not None and MASTER in r.keys and not r.idle:
+                self.sent[i].volume = value
+                await self.send(protocol.volume(i + 1, value))
+
+    async def _knob(self, clicks: int, pressed: bool) -> None:
+        # knob "master": turn = master volume, press + turn = pages; "pages": the other way round
+        if (self.config.knob == "master") != pressed:
+            await self.turn_master(clicks)
+        else:
+            await self.turn_page(clicks)
+
     # ------------------------------------------------------------ console side
 
     async def handle_line(self, line: str) -> None:
@@ -292,6 +337,7 @@ class Controller:
         k = msg.kind
         if k == "HELLO" and msg.args and msg.args[0] == "FaderConsole":
             self.console_version = msg.args[1] if len(msg.args) > 1 else "?"
+            self._master_sent = None                    # a console that (re)started has no dial yet
             self._snap()
             self.on_status()
             await self.send(protocol.get_settings())       # older firmware ignores these
@@ -330,7 +376,9 @@ class Controller:
         elif k == "FADER":
             await self._fader(msg.int_arg(0), msg.int_arg(1))
         elif k == "ENC":
-            await self.turn_page(msg.int_arg(0))
+            await self._knob(msg.int_arg(0), pressed=False)
+        elif k == "ENCP":
+            await self._knob(msg.int_arg(0), pressed=True)
         elif k == "ENCBTN":
             await self.toggle_mute([MASTER])
         elif k == "BTN":

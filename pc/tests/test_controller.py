@@ -32,6 +32,10 @@ APPS = [(MASTER, "Master", 0.5), ("spotify.exe", "Spotify", 0.8), ("discord.exe"
         ("chrome.exe", "Chrome", 1.0), ("game.exe", "Game", 0.6), ("obs64.exe", "Obs64", 0.2)]
 
 
+# master on fader 1, as the default was before the knob took over the master volume
+OLD_DEFAULT_PAGES = [{"name": "Main", "faders": [{"type": "master"}, {"type": "auto"}, {"type": "auto"}, {"type": "auto"}]}]
+
+
 def make(apps=APPS, **cfg):
     fake = FakeAudio(apps)
     runner = ctl.AudioRunner(lambda: fake)
@@ -43,6 +47,7 @@ def make(apps=APPS, **cfg):
     store = IconStore()
     for k, *_ in apps:            # pretend icon lookups already ran (no app has an icon)
         store.add_image(k, None)
+    cfg.setdefault("pages", OLD_DEFAULT_PAGES)
     c = ctl.Controller(runner, Config(**cfg), store)
     c.attach(send)
     return c, fake, sent
@@ -70,20 +75,70 @@ def test_first_page_sent():
     run(go())
 
 
-def test_encoder_pages_and_clears_unused_faders():
+def test_press_and_turn_pages_and_clears_unused_faders():
     async def go():
         c, fake, sent = make()
         await c.refresh()
         sent.clear()
-        await c.handle_line("ENC 1")
+        await c.handle_line("ENCP 1")
         assert sent[0] == "PAGE More apps|page 2 of 2"
         assert lines(sent, "CH") == ["CH 1 - 60 0 Game", "CH 2 - 20 0 Obs64"]
         assert lines(sent, "CLR") == ["CLR 3", "CLR 4"]
         sent.clear()
-        await c.handle_line("ENC 5")           # already on the last page
-        assert sent == []
-        await c.handle_line("ENC -1")
+        await c.handle_line("ENCP 5")          # already on the last page
+        assert lines(sent, "PAGE") == [] and lines(sent, "CH") == []
+        await c.handle_line("ENCP -1")
         assert lines(sent, "CH")[0] == "CH 1 - 50 0 Master"
+    run(go())
+
+
+def test_knob_turns_master_volume_and_shows_the_dial():
+    async def go():
+        c, fake, sent = make()
+        await c.refresh()
+        assert "MASTER 50 0" in sent                     # the main screen becomes the master dial
+        sent.clear()
+        await c.handle_line("ENC 3")                     # 3 clicks x 2% (the default step)
+        assert fake.items[MASTER].volume == pytest.approx(0.56)
+        assert "MASTER 56 0" in sent
+        assert "VOL 1 56" in sent                        # fader 1 shows the master volume: it follows
+        assert c.page == 0
+        sent.clear()
+        await c.handle_line("ENC -100")                  # stops at 0
+        assert fake.items[MASTER].volume == 0
+        await c.handle_line("ENCBTN")
+        await c.refresh()
+        assert "MASTER 0 1" in sent                      # muted
+        # swapped: turning pages, pressing and turning sets the master volume
+        c.config.knob = "pages"
+        sent.clear()
+        await c.refresh()
+        assert sent.count("MASTER -") == 1               # back to the plain page screen
+        await c.handle_line("ENC 1")
+        assert c.page == 1
+        await c.handle_line("ENCP 5")
+        assert fake.items[MASTER].volume == pytest.approx(0.10)
+    run(go())
+
+
+def test_master_dial_is_sent_again_after_the_console_restarts():
+    async def go():
+        c, fake, sent = make()
+        await c.refresh()
+        sent.clear()
+        await c.refresh()
+        assert lines(sent, "MASTER") == []               # nothing changed
+        await c.handle_line("HELLO FaderConsole 0.4.0 4")
+        await c.refresh()
+        assert "MASTER 50 0" in sent
+    run(go())
+
+
+def test_knob_off_never_sends_the_dial():
+    async def go():
+        c, fake, sent = make(knob="pages")
+        await c.refresh()
+        assert lines(sent, "MASTER") == []
     run(go())
 
 

@@ -48,9 +48,12 @@ void VolumeMode::onPcLine(const String &line) {
   }
   if (cmd == "PING") { PcLink::send("PONG"); return; }
   if (cmd == "ICON") { handleIcon(args); return; }
-  if (cmd == "MASTER") {                                        // MASTER <0-100> <mute 0|1>
+  if (cmd == "MASTER") {                                        // MASTER <0-100> <mute 0|1>, or "-" to stop
     int vol = 0, mute = 0;
-    if (sscanf(args.c_str(), "%d %d", &vol, &mute) >= 1) {
+    if (!args.length() || args[0] == '-') {
+      masterKnown = false;
+      if (active) drawMainScreen();
+    } else if (sscanf(args.c_str(), "%d %d", &vol, &mute) >= 1) {
       masterKnown = true;
       masterVol = constrain(vol, 0, 100);
       masterMuted = mute != 0;

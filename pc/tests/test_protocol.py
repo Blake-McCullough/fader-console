@@ -98,3 +98,14 @@ def test_screen_decode_round_trip():
     assert raw == b"".join(p.to_bytes(2, "little") for p in px)
     assert protocol.decode_screen(w, h + 1, data) is None          # wrong size
     assert protocol.decode_screen(w, h, "not base64!") is None
+
+
+def test_master_and_art_messages():
+    assert protocol.master(56, False) == "MASTER 56 0"
+    assert protocol.master(140, True) == "MASTER 100 1"
+    assert protocol.master(None) == "MASTER -"
+    assert protocol.art(2, None) == "ART 2"
+    import base64
+    px = bytes(range(256)) * 32                        # 64x64x2 bytes
+    line = protocol.art(3, px)
+    assert line.startswith("ART 3 64 64 ") and base64.b64decode(line.split()[-1]) == px

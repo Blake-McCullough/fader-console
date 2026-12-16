@@ -298,8 +298,8 @@ class FadersPage(Page):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(28, 24, 28, 20)
         lay.addWidget(heading("Faders"))
-        lay.addWidget(hint("Choose what each fader controls. Make more pages to have more faders: turn the "
-                           "encoder on the console to flip between them."))
+        lay.addWidget(hint("Choose what each fader controls. Make more pages to have more faders: press and "
+                           "turn the knob on the console to flip between them."))
         lay.addSpacing(8)
 
         bar = QHBoxLayout()
@@ -1223,9 +1223,25 @@ class ConsolePage(Page):
         lay.addWidget(self.home_box)
         lay.addSpacing(16)
 
-        lay.addWidget(QLabel("<b>Buttons</b>"))
-        lay.addWidget(hint("Buttons 1–4 mute and unmute what's on the fader above them. Clicking the encoder "
-                           "mutes the master volume."))
+        lay.addWidget(QLabel("<b>Knob and buttons</b>"))
+        knob_row = QHBoxLayout()
+        knob_row.addWidget(QLabel("Knob"))
+        self.knob = QComboBox()
+        self.knob.addItem("Turn: master volume · press and turn: pages", "master")
+        self.knob.addItem("Turn: pages · press and turn: master volume", "pages")
+        self.knob.currentIndexChanged.connect(self._knob)
+        knob_row.addWidget(self.knob, 1)
+        knob_row.addSpacing(12)
+        knob_row.addWidget(QLabel("Master volume per click"))
+        self.knob_step = QSpinBox()
+        self.knob_step.setRange(1, 10)
+        self.knob_step.setSuffix(" %")
+        self.knob_step.setMaximumWidth(110)
+        self.knob_step.valueChanged.connect(self._knob_step)
+        knob_row.addWidget(self.knob_step)
+        lay.addLayout(knob_row)
+        lay.addWidget(hint("Clicking the knob mutes the master volume. Holding it (without turning) opens the "
+                           "console's menu. Buttons 1–4 mute and unmute what's on the fader above them."))
         grid = QGridLayout()
         self.combos: dict[str, QComboBox] = {}
         for i, n in enumerate(range(5, 13)):
@@ -1259,6 +1275,12 @@ class ConsolePage(Page):
             idx = cb.findData(self.cfg.buttons.get(n, ""))
             cb.setCurrentIndex(max(0, idx))
             cb.blockSignals(False)
+        self.knob.blockSignals(True)
+        self.knob.setCurrentIndex(max(0, self.knob.findData(self.cfg.knob)))
+        self.knob.blockSignals(False)
+        self.knob_step.blockSignals(True)
+        self.knob_step.setValue(int(self.cfg.knob_step or 2))
+        self.knob_step.blockSignals(False)
         self.autostart.blockSignals(True)
         try:
             self.autostart.setChecked(autostart.enabled())
@@ -1300,6 +1322,14 @@ class ConsolePage(Page):
         else:
             buttons.pop(str(n), None)
         self.cfg.buttons = buttons
+        self.save()
+
+    def _knob(self, _index: int) -> None:
+        self.cfg.knob = self.knob.currentData()
+        self.save()
+
+    def _knob_step(self, value: int) -> None:
+        self.cfg.knob_step = value
         self.save()
 
     def _autostart(self, on: bool) -> None:

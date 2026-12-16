@@ -64,7 +64,7 @@ def test_every_page_opens(window):
     for row in range(w.nav.count()):
         w.nav.setCurrentRow(row)
         pump(2)
-    assert w.faders.cards[0].name.text() == "Master"
+    assert w.faders.cards[0].name.text() == "Spotify"       # the faders start on apps; master is the knob
 
 
 def test_assign_collection_and_drag(window):

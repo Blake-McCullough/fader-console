@@ -65,6 +65,20 @@ def icon(icon_id: str, rgb565: bytes, size: int = 64) -> str:
     return f"ICON {icon_id} {size} {size} {base64.b64encode(rgb565).decode('ascii')}"
 
 
+def master(volume: int | None, muted: bool = False) -> str:
+    """The master volume for the main screen's dial; None stops the dial."""
+    if volume is None:
+        return "MASTER -"
+    return f"MASTER {max(0, min(100, int(volume)))} {1 if muted else 0}"
+
+
+def art(n: int, rgb565: bytes | None, size: int = 64) -> str:
+    """A picture for fader n instead of its icon (e.g. the song's cover); None clears it."""
+    if not rgb565:
+        return f"ART {n}"
+    return f"ART {n} {size} {size} {base64.b64encode(rgb565).decode()}"
+
+
 def get_settings() -> str:
     return "GETSET"
 

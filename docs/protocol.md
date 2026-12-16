@@ -22,7 +22,7 @@ Unknown messages are ignored in both directions. Fader / channel numbers start a
 | `COLOR <n> <RRGGBB>` | Accent / LED colour for channel *n* (hex). |
 | `ICON <id> 64 64 <base64>` | Icon pixels: 64×64 RGB565, little-endian, base64. Stored in the console's flash. Only sent when the console asks with `NEEDICON`. |
 | `ART <n> 64 64 <base64>` | A picture for fader *n* that replaces its icon, e.g. the cover of the song that's playing. Same pixel format as `ICON`, but kept in memory only. `ART <n>` alone clears it; so does `CLR`, and a `CH` with a different name or icon. |
-| `MASTER <0-100> <mute 0\|1>` | The PC's master volume. Once the console has had one, its main screen shows a master volume dial (the knob) with the page title above it. |
+| `MASTER <0-100> <mute 0\|1>` | The PC's master volume. Once the console has had one, its main screen shows a master volume dial (the knob) with the page title above it. `MASTER -` goes back to the plain page screen. |
 | `GETSET` | Send all the console's settings: the console answers with `SET` and `INFO` lines, then `SETEND`. |
 | `SET <key> <value>` | Change a console setting (see the table below). It's saved, and the console answers with `SET <key> <value>` as it now is. |
 | `GETAREAS` | List the Home Assistant areas that have lights: the console answers with `AREA` lines, then `AREAEND`. |

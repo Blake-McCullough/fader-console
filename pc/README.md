@@ -46,7 +46,7 @@ In the window, under **Faders**, every fader has a **Change…** menu:
 | **Any other app** | The next app that's playing sound and isn't on another fader. |
 | **Nothing** | Left empty. |
 
-- **Pages:** make as many as you like, with **Add page**. Turn the encoder on the console to flip between them. Apps that aren't on any fader get extra pages after yours (this can be turned off).
+- **Pages:** make as many as you like, with **Add page**. Press and turn the knob on the console to flip between them. Apps that aren't on any fader get extra pages after yours (this can be turned off).
 - **Collections:** a **Games** collection is ready to use. It counts any program in the usual game folders: Steam's `steamapps`, Epic Games, Riot Games, GOG, EA, Ubisoft, Xbox, Heroic and Lutris. You can add more folders, or add apps one by one.
 - **Joined apps:** pick from apps that have played sound, or type a program name.
   - On Windows, Discord's voice and its notification sounds are both `discord.exe`, so **One app → Discord** already moves both.
@@ -62,8 +62,10 @@ The **Apps** page lists every app seen so far. There you can:
 | On the console | Does |
 |---|---|
 | Fader | volume of what's shown above it |
-| Turn the encoder | next / previous page |
-| Click the encoder | mute / unmute master |
+| Turn the knob | master volume (2% a click; can be changed, or swapped with paging, under **Console**) |
+| Press and turn the knob | next / previous page |
+| Click the knob | mute / unmute master |
+| Hold the knob | the console's own menu |
 | Buttons 1–4 | mute / unmute what's on that fader |
 | Buttons 5 and up | your choice under **Console** (default: previous track, play/pause, next track, mute master) |
 

@@ -49,7 +49,8 @@ def new_id(prefix: str) -> str:
 
 
 def default_pages() -> list[dict]:
-    return [{"name": "Main", "faders": [{"type": "master"}, {"type": "auto"}, {"type": "auto"}, {"type": "auto"}]}]
+    # the knob is the master volume, so all four faders start on apps
+    return [{"name": "Main", "faders": [{"type": "auto"}, {"type": "auto"}, {"type": "auto"}, {"type": "auto"}]}]
 
 
 def default_collections() -> list[dict]:
@@ -64,7 +65,7 @@ class Config:
     serial_port: str = ""               # e.g. "COM5" or "/dev/ttyACM0"; empty = find it
     ble_address: str = ""               # remembered after the first Bluetooth connection
 
-    # pages of 4 faders; the encoder on the console flips between them
+    # pages of 4 faders; pressing and turning the console's knob flips between them
     pages: list[dict] = field(default_factory=default_pages)
     extra_pages: bool = True            # apps that aren't on any fader get pages of their own after these
     joined: list[dict] = field(default_factory=list)            # {"id", "name", "apps": [keys], "color"}
@@ -79,6 +80,11 @@ class Config:
     # play_pause, next, previous, stop, mute_master, page_next, page_previous
     buttons: dict[str, str] = field(default_factory=lambda: {
         "5": "previous", "6": "play_pause", "7": "next", "8": "mute_master"})
+
+    # the console's knob: "master" = turning it sets the master volume and pressing + turning flips pages;
+    # "pages" = the other way round
+    knob: str = "master"
+    knob_step: int = 2                  # master volume change per click of the knob, in %
 
     show_screens: bool = True           # show what the console's screens are showing on the Faders page (USB)
     poll_interval: float = 0.3          # seconds between reads of the PC's volumes

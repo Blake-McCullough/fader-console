@@ -17,12 +17,14 @@ def names(page):
     return [None if r is None else r.name for r in page.faders]
 
 
-def test_default_is_master_then_apps_then_more_pages():
+def test_default_is_four_apps_then_more_pages():
+    # the master volume is on the knob, so the faders start on apps
     cfg = Config()
-    s = [sess(MASTER, "Master"), sess("spotify.exe"), sess("discord.exe"), sess("chrome.exe"), sess("obs.exe")]
+    s = [sess(MASTER, "Master"), sess("spotify.exe"), sess("discord.exe"), sess("chrome.exe"), sess("obs.exe"),
+         sess("vlc.exe")]
     pages = run(cfg, s)
-    assert names(pages[0]) == ["Master", "Spotify", "Discord", "Chrome"]
-    assert pages[1].extra and names(pages[1]) == ["Obs", None, None, None]
+    assert names(pages[0]) == ["Spotify", "Discord", "Chrome", "Obs"]
+    assert pages[1].extra and names(pages[1]) == ["Vlc", None, None, None]
     cfg.extra_pages = False
     assert len(run(cfg, s)) == 1
 
