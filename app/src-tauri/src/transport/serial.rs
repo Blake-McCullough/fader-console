@@ -369,7 +369,7 @@ impl SerialFinder {
 }
 
 /// Runs a link over an open port: lines in on one thread, lines out on another.
-pub fn start_link(name: &str, mut reader: Box<dyn Port>, mut writer: Box<dyn Port>) -> Link {
+pub fn start_link(name: &str, reader: Box<dyn Port>, writer: Box<dyn Port>) -> Link {
     let stop = Arc::new(AtomicBool::new(false));
     let (lines_tx, lines_rx) = mpsc::unbounded_channel::<String>();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
@@ -381,6 +381,8 @@ pub fn start_link(name: &str, mut reader: Box<dyn Port>, mut writer: Box<dyn Por
         .name("serial-read".into())
         .spawn(move || {
             let _done = Done(Some(read_done_tx));
+            // a local after `_done`, so the port is let go before the closer hears it's done
+            let mut reader = reader;
             let mut lines = LineBuffer::new();
             let mut buf = vec![0u8; 4096];
             while !stop_r.load(Ordering::Relaxed) {
@@ -411,6 +413,7 @@ pub fn start_link(name: &str, mut reader: Box<dyn Port>, mut writer: Box<dyn Por
         .name("serial-write".into())
         .spawn(move || {
             let _done = Done(Some(write_done_tx));
+            let mut writer = writer; // let go before `_done`, like the reader
             while let Some(line) = out_rx.blocking_recv() {
                 let data = format!("{line}\n");
                 if let Err(e) = write_all(writer.as_mut(), data.as_bytes()) {
