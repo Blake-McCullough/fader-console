@@ -55,6 +55,17 @@ cd app/src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnin
 `cargo test` also runs the built binary with `--version` and `--diagnose`, with no display,
 the way CI's smoke test and the self-updater do.
 
+The Rust tests carry over the Python app's tests (`pc/tests/test_protocol.py`,
+`test_layout.py`, `test_controller.py`) one for one, under the same names. Some tests check
+against output of the Python app itself, kept in `src-tauri/tests/fixtures/`:
+
+- `python_config_*.json`: settings files as the Python app reads and saves them. The Rust app
+  must save the same bytes (plus its own `show_covers` key).
+- `controller_trace.json`: random runs of the Python controller with every line it sent. The
+  Rust controller replays them and must send the same lines. Remake it, after a change to the
+  Python controller, with `python3 app/src-tauri/tests/fixtures/gen_controller_trace.py` from
+  the repository root.
+
 The workflow [`.github/workflows/app.yml`](../.github/workflows/app.yml) runs all of this on
 Windows and Linux for every change under `app/`, then builds `FaderConsole.exe` (artifact
 `app-windows`) and the AppImage `fader-console-x86_64` (artifact `app-linux`, built on

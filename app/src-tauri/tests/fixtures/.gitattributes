@@ -1,0 +1,2 @@
+# Tests compare these byte for byte with what the app writes: keep LF line ends on Windows too.
+* -text

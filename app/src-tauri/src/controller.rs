@@ -1,0 +1,1689 @@
+//! Keeps the console's faders and the PC's volumes in step.
+//!
+//! The controller knows nothing about USB or Bluetooth: it gets lines from the console through
+//! [`Controller::handle_line`] and talks back through the `send` sink it's given. What each fader
+//! controls comes from [`layout::resolve`]. Everything here is synchronous; the engine owns the
+//! controller and calls it from one task.
+//!
+//! Icons are looked up elsewhere: the controller asks for them ([`Controller::take_icon_requests`])
+//! and is told when one is found ([`Controller::icon_loaded`]).
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::OnceLock;
+use std::time::Instant;
+
+use indexmap::IndexMap;
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::audio::{AudioBackend, AudioError, Session, MASTER};
+use crate::config::{Config, KnownApp, Slot};
+use crate::icons::{fallback_color, IconStore};
+use crate::layout::{self, Page, Resolved};
+use crate::protocol::{self, SettingValue};
+use crate::py;
+
+const N: usize = protocol::NUM_FADERS;
+/// Seconds after a hand move during which the PC's value isn't pushed back to that fader.
+pub const HAND_HOLD: f64 = 1.0;
+pub const MASTER_COLOR: u32 = 0x3DA5FF;
+
+/// Where lines for the console go (the engine queues them for the link).
+pub type Sink = Box<dyn FnMut(&str) + Send>;
+/// Monotonic time in seconds.
+pub type Clock = Box<dyn Fn() -> f64 + Send>;
+/// Presses a media key: "play_pause", "next", "previous" or "stop".
+pub type MediaKeys = Box<dyn FnMut(&str) + Send>;
+
+/// Seconds since the app started, never going backwards.
+pub fn monotonic() -> f64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_secs_f64()
+}
+
+/// What the console was last told about one fader.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sent {
+    pub ident: String,
+    pub name: String,
+    pub icon: Option<String>,
+    pub volume: i64,
+    pub muted: Option<bool>,
+    pub idle: bool,
+    pub note: String,
+    pub color: Option<u32>,
+    pub cleared: bool,
+    pub hand_until: f64,
+}
+
+impl Default for Sent {
+    fn default() -> Self {
+        Sent {
+            ident: String::new(),
+            name: String::new(),
+            icon: None,
+            volume: -1,
+            muted: None,
+            idle: false,
+            note: String::new(),
+            color: None,
+            cleared: false,
+            hand_until: 0.0,
+        }
+    }
+}
+
+/// What the main screen's master dial was last told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MasterSent {
+    Off,
+    On(i64, bool),
+}
+
+/// A Home Assistant area with lights.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Area {
+    pub id: String,
+    pub hidden: bool,
+    pub name: String,
+}
+
+/// What one of the console's screens shows (0 = main, 1-4 = faders).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Screen {
+    pub width: i64,
+    pub height: i64,
+    /// RGB565 little-endian, width * height * 2 bytes.
+    pub pixels: Vec<u8>,
+}
+
+/// An icon to look up: the app's key and where to look (exe path, icon name, binary).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IconRequest {
+    pub key: String,
+    pub source: Option<String>,
+}
+
+// ---------------------------------------------------------------- snapshot for the windows
+
+/// The console link, as the engine reports it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Connection {
+    /// "usb" or "ble".
+    pub kind: String,
+    /// e.g. "COM5" or "AA:BB:CC:DD:EE:FF".
+    pub description: String,
+    pub firmware: Option<String>,
+}
+
+/// The self-updater's state, as the engine reports it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct UpdateState {
+    pub available: bool,
+    pub version: Option<String>,
+    pub busy: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SessionView {
+    pub key: String,
+    pub name: String,
+    pub volume: f64,
+    pub muted: bool,
+}
+
+impl From<&Session> for SessionView {
+    fn from(s: &Session) -> Self {
+        SessionView {
+            key: s.key.clone(),
+            name: s.name.clone(),
+            volume: s.volume,
+            muted: s.muted,
+        }
+    }
+}
+
+/// One resolved fader as the windows draw it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FaderState {
+    #[serde(rename = "type")]
+    pub slot_type: String,
+    pub label: String,
+    pub name: String,
+    pub keys: Vec<String>,
+    pub icon_key: Option<String>,
+    pub volume: f64,
+    pub muted: bool,
+    pub note: String,
+    /// "RRGGBB": the colour the console shows for it.
+    pub color: String,
+    /// The colour chosen for the group or app in the settings ("" = from the icon).
+    pub chosen_color: String,
+    pub idle: bool,
+    pub group_id: String,
+}
+
+/// One position on a page: what the settings say it is, and what it controls right now.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FaderView {
+    /// The slot from the settings (None on "More apps" pages).
+    pub slot: Option<Slot>,
+    /// None: nothing there right now.
+    pub fader: Option<FaderState>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PageView {
+    pub name: String,
+    pub extra: bool,
+    pub faders: Vec<FaderView>,
+}
+
+/// Everything the windows show, as JSON for the `state` event. The engine fills in `status`,
+/// `connection` and `update`; the rest comes from the controller.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Snapshot {
+    pub status: String,
+    pub connection: Option<Connection>,
+    /// "pc" or "home" (smart home mode).
+    pub mode: String,
+    /// A console is connected.
+    pub attached: bool,
+    pub console_version: Option<String>,
+    pub pages: Vec<PageView>,
+    /// The console's page.
+    pub page: usize,
+    /// Every program (not the master).
+    pub sessions: Vec<SessionView>,
+    pub master: Option<SessionView>,
+    /// key -> value, see docs/protocol.md.
+    pub console_settings: IndexMap<String, String>,
+    /// wifi, ip, ha, main
+    pub console_info: IndexMap<String, String>,
+    /// The console answered GETSET (older firmware doesn't).
+    pub settings_loaded: bool,
+    pub areas: Vec<Area>,
+    pub restarting: bool,
+    pub update: UpdateState,
+    pub config: Config,
+}
+
+// ---------------------------------------------------------------- the controller
+
+pub struct Controller {
+    audio: Box<dyn AudioBackend>,
+    pub config: Config,
+    pub icons: Box<dyn IconStore>,
+    send: Option<Sink>,
+    clock: Clock,
+    media: MediaKeys,
+
+    pub sessions: IndexMap<String, Session>,
+    /// Order of first appearance this run.
+    pub first_seen: HashMap<String, usize>,
+    /// When each program last (re)appeared.
+    pub appeared: HashMap<String, f64>,
+    pub pages: Vec<Page>,
+    pub page: usize,
+    pub sent: Vec<Sent>,
+    page_text: Option<String>,
+    master_sent: Option<MasterSent>,
+    pub mode: String,
+    pub console_version: Option<String>,
+    icon_jobs: HashSet<String>,
+    icon_requests: Vec<IconRequest>,
+    audio_error: String,
+    pub console_settings: IndexMap<String, String>,
+    pub console_info: IndexMap<String, String>,
+    pub settings_loaded: bool,
+    pub areas: Vec<Area>,
+    new_areas: Vec<Area>,
+    pub restarting: bool,
+    /// What the console's screens show: 0 = main, 1-4 faders.
+    pub screens: BTreeMap<usize, Screen>,
+    /// Goes up whenever `screens` changes.
+    pub screen_version: u64,
+    pub preview_wanted: bool,
+    preview_sent: bool,
+    status_changed: bool,
+}
+
+impl Controller {
+    pub fn new(audio: Box<dyn AudioBackend>, config: Config, icons: Box<dyn IconStore>) -> Self {
+        Controller {
+            audio,
+            config,
+            icons,
+            send: None,
+            clock: Box::new(monotonic),
+            media: Box::new(|action| log::info!("media key {action}: not available yet")),
+            sessions: IndexMap::new(),
+            first_seen: HashMap::new(),
+            appeared: HashMap::new(),
+            pages: Vec::new(),
+            page: 0,
+            sent: vec![Sent::default(); N],
+            page_text: None,
+            master_sent: None,
+            mode: "pc".into(),
+            console_version: None,
+            icon_jobs: HashSet::new(),
+            icon_requests: Vec::new(),
+            audio_error: String::new(),
+            console_settings: IndexMap::new(),
+            console_info: IndexMap::new(),
+            settings_loaded: false,
+            areas: Vec::new(),
+            new_areas: Vec::new(),
+            restarting: false,
+            screens: BTreeMap::new(),
+            screen_version: 0,
+            preview_wanted: false,
+            preview_sent: false,
+            status_changed: false,
+        }
+    }
+
+    /// Use another clock (tests).
+    pub fn with_clock(mut self, clock: Clock) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// What presses media keys for buttons 5 and up.
+    pub fn with_media(mut self, media: MediaKeys) -> Self {
+        self.media = media;
+        self
+    }
+
+    // ------------------------------------------------------------ connection
+
+    /// New connection: everything gets sent again.
+    pub fn attach(&mut self, send: Sink) {
+        self.send = Some(send);
+        self.sent = vec![Sent::default(); N];
+        self.page_text = None;
+        self.master_sent = None;
+        self.console_version = None;
+        self.console_settings = IndexMap::new();
+        self.console_info = IndexMap::new();
+        self.settings_loaded = false;
+        self.areas = Vec::new();
+        self.new_areas = Vec::new();
+        self.restarting = false;
+        self.screens = BTreeMap::new();
+        self.screen_version += 1;
+        self.preview_sent = false;
+    }
+
+    pub fn detach(&mut self) {
+        self.send = None;
+    }
+
+    pub fn attached(&self) -> bool {
+        self.send.is_some()
+    }
+
+    fn send(&mut self, line: &str) {
+        if let Some(send) = &mut self.send {
+            log::debug!("> {}", line.chars().take(120).collect::<String>());
+            send(line);
+        }
+    }
+
+    /// True once after the console said something the status line shows (HELLO, MODE, RESTART).
+    pub fn take_status_changed(&mut self) -> bool {
+        std::mem::take(&mut self.status_changed)
+    }
+
+    // ------------------------------------------------------------ PC side
+
+    /// Read the PC's volumes, work out the faders and update the console where something changed.
+    pub fn refresh(&mut self) {
+        let result = self.audio.sessions();
+        self.refresh_with(result);
+    }
+
+    /// [`Controller::refresh`] with the volumes already read (by the engine, on the audio thread).
+    pub fn refresh_with(&mut self, result: Result<Vec<Session>, AudioError>) {
+        match result {
+            Err(e) => {
+                // e.g. no output device: say so once, not three times a second
+                let msg = format!("reading volumes failed: {e}");
+                if msg != self.audio_error {
+                    log::warn!("{msg}");
+                    self.audio_error = msg;
+                }
+            }
+            Ok(sessions) => {
+                self.audio_error.clear();
+                self.set_sessions(sessions);
+                self.sync();
+            }
+        }
+    }
+
+    pub fn set_sessions(&mut self, sessions: Vec<Session>) {
+        let now = (self.clock)();
+        let current: IndexMap<String, Session> =
+            sessions.into_iter().map(|s| (s.key.clone(), s)).collect();
+        for k in current.keys() {
+            if !self.sessions.contains_key(k) {
+                self.appeared.insert(k.clone(), now); // (re)started: newest for collections
+            }
+            let next = self.first_seen.len();
+            self.first_seen.entry(k.clone()).or_insert(next);
+        }
+        self.sessions = current;
+        self.remember();
+    }
+
+    /// Keep a list of every app seen, so it can be put on a fader while it isn't running.
+    fn remember(&mut self) {
+        let mut changed: Vec<(String, KnownApp)> = Vec::new();
+        for s in self.sessions.values() {
+            if s.key == MASTER {
+                continue;
+            }
+            let info = [
+                ("name", s.name.as_str()),
+                ("path", s.path.as_deref().unwrap_or("")),
+                ("icon", s.icon_source.as_deref().unwrap_or("")),
+            ];
+            let old = self.config.known_apps.get(&s.key);
+            let differs = |k: &str, v: &str| {
+                !v.is_empty() && old.and_then(|o| o.0.get(k)) != Some(&Value::String(v.into()))
+            };
+            if old.is_none() || info.iter().any(|(k, v)| differs(k, v)) {
+                let mut merged = old.cloned().unwrap_or_default();
+                for (k, v) in info.iter().filter(|(_, v)| !v.is_empty()) {
+                    merged.0.insert(k.to_string(), Value::String(v.to_string()));
+                }
+                changed.push((s.key.clone(), merged));
+            }
+        }
+        if !changed.is_empty() {
+            self.config.known_apps.extend(changed);
+            self.config.save();
+        }
+    }
+
+    fn resolve(&mut self) {
+        self.pages = layout::resolve(
+            &self.config,
+            &self.sessions,
+            &self.first_seen,
+            &self.appeared,
+        );
+        self.page = self.page.min(self.pages.len().saturating_sub(1));
+    }
+
+    /// The colour the console shows for a fader.
+    pub fn color_of(&self, r: &Resolved) -> u32 {
+        let icon_key = r.icon_key.as_deref().unwrap_or("");
+        let chosen = self.config.colors.get(icon_key).map_or("", String::as_str);
+        for c in [r.color.as_str(), chosen] {
+            if !c.is_empty() {
+                if let Some(rgb) = py::hex24(c.trim_start_matches('#')) {
+                    return rgb;
+                }
+            }
+        }
+        if r.slot_type == "master" {
+            return MASTER_COLOR;
+        }
+        if let Some(color) = r
+            .icon_key
+            .as_deref()
+            .and_then(|k| self.icons.get(k))
+            .and_then(|i| i.color)
+        {
+            return color;
+        }
+        let pick = [r.group_id.as_str(), icon_key, r.name.as_str()]
+            .into_iter()
+            .find(|s| !s.is_empty())
+            .unwrap_or("");
+        fallback_color(pick)
+    }
+
+    /// Ask for an app's icon to be looked up; the faders are updated when it's found.
+    pub fn want_icon(&mut self, key: Option<&str>) {
+        let Some(key) = key.filter(|k| !k.is_empty()) else {
+            return;
+        };
+        if key == MASTER || self.icons.known(key) || self.icon_jobs.contains(key) {
+            return;
+        }
+        let known = self.config.known_apps.get(key);
+        let source = [
+            self.sessions
+                .get(key)
+                .and_then(|s| s.icon_source.as_deref()),
+            known.and_then(|a| a.get("icon")),
+            known.and_then(|a| a.get("path")),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|s| !s.is_empty())
+        .map(str::to_string);
+        self.icon_jobs.insert(key.to_string());
+        self.icon_requests.push(IconRequest {
+            key: key.to_string(),
+            source,
+        });
+    }
+
+    /// The icon lookups asked for since the last call.
+    pub fn take_icon_requests(&mut self) -> Vec<IconRequest> {
+        std::mem::take(&mut self.icon_requests)
+    }
+
+    /// An icon lookup finished (`info` None: the app has no icon).
+    pub fn icon_loaded(&mut self, key: &str, info: Option<crate::icons::IconInfo>) {
+        self.icons.insert(key, info);
+        self.icon_jobs.remove(key);
+        self.sync();
+    }
+
+    /// The faders on the console's page.
+    pub fn visible(&self) -> Vec<Option<Resolved>> {
+        self.pages
+            .get(self.page)
+            .map_or_else(|| vec![None; N], |p| p.faders.clone())
+    }
+
+    /// Work out the faders again and send the console whatever changed.
+    pub fn sync(&mut self) {
+        self.resolve();
+        let wanted: Vec<String> = self
+            .pages
+            .iter()
+            .flat_map(|p| p.faders.iter().flatten())
+            .filter_map(|r| r.icon_key.clone())
+            .collect();
+        for key in wanted {
+            self.want_icon(Some(&key));
+        }
+        if self.send.is_none() {
+            return;
+        }
+        let page = self.pages[self.page].clone();
+        let sub = if self.pages.len() > 1 {
+            format!("page {} of {}", self.page + 1, self.pages.len())
+        } else {
+            String::new()
+        };
+        let text = protocol::page(&page.name, &sub);
+        if self.page_text.as_deref() != Some(text.as_str()) {
+            self.page_text = Some(text.clone());
+            self.send(&text);
+        }
+        self.send_master();
+
+        let now = (self.clock)();
+        for (i, r) in page.faders.iter().enumerate() {
+            let n = i + 1;
+            let Some(r) = r else {
+                if !self.sent[i].cleared {
+                    self.sent[i] = Sent {
+                        cleared: true,
+                        ..Sent::default()
+                    };
+                    self.send(&protocol::clear(n));
+                }
+                continue;
+            };
+            let icon = r
+                .icon_key
+                .as_deref()
+                .and_then(|k| self.icons.get(k))
+                .map(|info| info.id.clone());
+            let mut vol = py::round(r.volume * 100.0).clamp(0, 100);
+            let ident = r.ident();
+            let old = &self.sent[i];
+            let same = old.ident == ident;
+            let hand = if same { old.hand_until } else { 0.0 };
+            if same && now < hand {
+                vol = old.volume; // keep the hand-set value while it settles
+            }
+            if !same || old.name != r.name || old.icon != icon || old.idle != r.idle() {
+                self.sent[i] = Sent {
+                    ident,
+                    name: r.name.clone(),
+                    icon: icon.clone(),
+                    volume: vol,
+                    muted: Some(r.muted),
+                    idle: r.idle(),
+                    note: String::new(),
+                    color: None,
+                    cleared: false,
+                    hand_until: hand,
+                };
+                let shown = if r.idle() { None } else { Some(vol) };
+                self.send(&protocol::channel(
+                    n,
+                    icon.as_deref(),
+                    shown,
+                    r.muted,
+                    &r.name,
+                ));
+            } else {
+                if !r.idle() && vol != old.volume && now >= old.hand_until {
+                    self.sent[i].volume = vol;
+                    self.send(&protocol::volume(n, vol));
+                }
+                if Some(r.muted) != self.sent[i].muted {
+                    self.sent[i].muted = Some(r.muted);
+                    self.send(&protocol::mute(n, r.muted));
+                }
+            }
+            if r.note != self.sent[i].note {
+                self.sent[i].note = r.note.clone();
+                self.send(&protocol::note(n, &r.note));
+            }
+            let color = self.color_of(r);
+            if Some(color) != self.sent[i].color {
+                self.sent[i].color = Some(color);
+                self.send(&protocol::color(n, color));
+            }
+            self.sync_art(n, r);
+        }
+    }
+
+    /// Song covers (`ART`) for fader `n`: added with cover art in milestone 6. Does nothing yet.
+    fn sync_art(&mut self, _n: usize, _r: &Resolved) {}
+
+    /// Keep the main screen's master dial up to date (only while the knob sets the master volume).
+    fn send_master(&mut self) {
+        let want = match self.sessions.get(MASTER) {
+            Some(m) if self.config.knob == "master" => {
+                MasterSent::On(py::round(m.volume * 100.0).clamp(0, 100), m.muted)
+            }
+            _ => MasterSent::Off,
+        };
+        if Some(want) == self.master_sent {
+            return;
+        }
+        if self.master_sent.is_none() && want == MasterSent::Off {
+            self.master_sent = Some(want); // never turned it on for this console
+            return;
+        }
+        self.master_sent = Some(want);
+        let line = match want {
+            MasterSent::Off => protocol::master(None, false),
+            MasterSent::On(v, muted) => protocol::master(Some(v), muted),
+        };
+        self.send(&line);
+    }
+
+    /// The knob was turned: master volume up / down.
+    pub fn turn_master(&mut self, clicks: i64) {
+        let Some(m) = self.sessions.get(MASTER) else {
+            return;
+        };
+        if clicks == 0 {
+            return;
+        }
+        let step = if self.config.knob_step == 0 {
+            2
+        } else {
+            self.config.knob_step
+        }
+        .clamp(1, 20);
+        let value = py::round(m.volume * 100.0)
+            .saturating_add(clicks.saturating_mul(step))
+            .clamp(0, 100);
+        self.apply_master(value);
+    }
+
+    /// The master volume from the window (0-100): the same as turning the knob to it.
+    pub fn set_master(&mut self, value: i64) {
+        if self.sessions.contains_key(MASTER) {
+            self.apply_master(value.clamp(0, 100));
+        }
+    }
+
+    /// Set the master volume, show it on the main screen's dial and on any fader showing it.
+    fn apply_master(&mut self, value: i64) {
+        if let Some(m) = self.sessions.get_mut(MASTER) {
+            m.volume = value as f64 / 100.0;
+        }
+        if let Err(e) = self.audio.set_volume(MASTER, value as f64 / 100.0) {
+            log::warn!("set master volume failed: {e}");
+        }
+        self.send_master();
+        // a fader showing the master volume follows too
+        for (i, r) in self.visible().iter().enumerate() {
+            if let Some(r) = r {
+                if r.keys.iter().any(|k| k == MASTER) && !r.idle() {
+                    self.sent[i].volume = value;
+                    self.send(&protocol::volume(i + 1, value));
+                }
+            }
+        }
+    }
+
+    fn knob(&mut self, clicks: i64, pressed: bool) {
+        // knob "master": turn = master volume, press + turn = pages; "pages": the other way round
+        if (self.config.knob == "master") != pressed {
+            self.turn_master(clicks);
+        } else {
+            self.turn_page(clicks);
+        }
+    }
+
+    // ------------------------------------------------------------ console side
+
+    pub fn handle_line(&mut self, line: &str) {
+        let Some(msg) = protocol::parse(line) else {
+            return;
+        };
+        log::debug!("< {}", line.chars().take(120).collect::<String>());
+        let args = &msg.args;
+        match msg.kind.as_str() {
+            "HELLO" if args.first().is_some_and(|a| a == "FaderConsole") => {
+                self.console_version = Some(args.get(1).cloned().unwrap_or_else(|| "?".into()));
+                self.master_sent = None; // a console that (re)started has no dial yet
+                self.status_changed = true;
+                self.send(&protocol::get_settings()); // older firmware ignores these
+                self.send(&protocol::get_areas());
+                if self.preview_wanted {
+                    self.set_preview(true);
+                }
+            }
+            "SET" if !args.is_empty() => {
+                self.console_settings
+                    .insert(args[0].clone(), args[1..].join(" "));
+            }
+            "INFO" if !args.is_empty() => {
+                self.console_info
+                    .insert(args[0].clone(), args[1..].join(" "));
+            }
+            "SETEND" => self.settings_loaded = true,
+            "RESTART" => {
+                self.restarting = true;
+                self.status_changed = true;
+            }
+            "AREA" if args.len() >= 2 => {
+                let name = args[2..].join(" ");
+                self.new_areas.push(Area {
+                    id: args[0].clone(),
+                    hidden: args[1] == "1",
+                    name: if name.is_empty() {
+                        args[0].clone()
+                    } else {
+                        name
+                    },
+                });
+            }
+            "AREAEND" => self.areas = std::mem::take(&mut self.new_areas),
+            "SCR" if args.len() >= 4 => {
+                let (n, w, h) = (msg.int_arg(0, -1), msg.int_arg(1, 0), msg.int_arg(2, 0));
+                let area = w as i128 * h as i128;
+                let ok = (0..=N as i64).contains(&n) && 0 < area && area <= 320 * 480;
+                if let Some(pixels) = ok
+                    .then(|| protocol::decode_screen(w, h, &args[3]))
+                    .flatten()
+                {
+                    self.screens.insert(
+                        n as usize,
+                        Screen {
+                            width: w,
+                            height: h,
+                            pixels,
+                        },
+                    );
+                    self.screen_version += 1;
+                }
+            }
+            "MODE" if !args.is_empty() => {
+                self.mode = args[0].clone();
+                self.status_changed = true;
+            }
+            "FADER" => self.fader(msg.int_arg(0, 0), msg.int_arg(1, 0)),
+            "ENC" => self.knob(msg.int_arg(0, 0), false),
+            "ENCP" => self.knob(msg.int_arg(0, 0), true),
+            "ENCBTN" => self.toggle_mute(&[MASTER.to_string()]),
+            "BTN" => {
+                if msg.int_arg(1, 0) == 1 {
+                    self.button(msg.int_arg(0, 0));
+                }
+            }
+            "NEEDICON" if !args.is_empty() => {
+                let id = &args[0];
+                let line = self
+                    .icons
+                    .pixels(id)
+                    .filter(|px| !px.is_empty())
+                    .map(|px| protocol::icon(id, px));
+                match line {
+                    Some(Ok(line)) => self.send(&line),
+                    Some(Err(e)) => log::warn!("icon {id}: {e}"),
+                    None => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ------------------------------------------------------------ console settings (from the window)
+
+    /// Change a console setting: shown at once, then sent. The Home Assistant token itself is
+    /// never kept: it shows as `1` (set) or `0` (cleared with `-`).
+    pub fn change_setting(&mut self, key: &str, value: SettingValue) {
+        let blank = matches!(&value, SettingValue::Text(t) if t.is_empty() || t == "-");
+        let shown = if key == "haToken" && !blank {
+            "1".to_string()
+        } else {
+            value.as_text()
+        };
+        let cleared = matches!(&value, SettingValue::Text(t) if t == "-");
+        let stored = if key == "haToken" && cleared {
+            "0".to_string()
+        } else {
+            shown
+        };
+        self.console_settings.insert(key.to_string(), stored);
+        self.send(&protocol::set_setting(key, &value));
+    }
+
+    pub fn reload_console_settings(&mut self) {
+        self.send(&protocol::get_settings());
+        self.send(&protocol::get_areas());
+    }
+
+    /// Turn the console's screen previews on or off (sent only when that changes).
+    pub fn set_preview(&mut self, on: bool) {
+        self.preview_wanted = on;
+        if self.send.is_none() || on == self.preview_sent {
+            return;
+        }
+        self.preview_sent = on;
+        self.send(&protocol::preview(on));
+        if !on {
+            self.screens = BTreeMap::new();
+            self.screen_version += 1;
+        }
+    }
+
+    /// Set the volume of every key; stops at the first failure, like the Python app.
+    fn apply_volume(&mut self, keys: &[String], value: f64) {
+        for key in keys {
+            if let Err(e) = self.audio.set_volume(key, value) {
+                log::warn!("set volume failed: {e}");
+                break;
+            }
+        }
+    }
+
+    /// Fader n was moved by hand.
+    fn fader(&mut self, n: i64, value: i64) {
+        if !(1..=N as i64).contains(&n) {
+            return;
+        }
+        let i = n as usize - 1;
+        let Some(r) = self.visible()[i].clone() else {
+            return;
+        };
+        if r.idle() {
+            return;
+        }
+        let value = value.clamp(0, 100);
+        self.sent[i].volume = value;
+        self.sent[i].hand_until = (self.clock)() + HAND_HOLD;
+        for key in &r.keys {
+            if let Some(s) = self.sessions.get_mut(key) {
+                s.volume = value as f64 / 100.0;
+            }
+        }
+        self.apply_volume(&r.keys, value as f64 / 100.0);
+    }
+
+    /// The fader was dragged in the settings window: set the volume (the motor fader follows).
+    pub fn set_from_window(&mut self, page: i64, fader: i64, value: i64) {
+        if !(0..self.pages.len() as i64).contains(&page) || !(0..N as i64).contains(&fader) {
+            return;
+        }
+        let Some(r) = self.pages[page as usize].faders[fader as usize].clone() else {
+            return;
+        };
+        if r.idle() {
+            return;
+        }
+        let value = value.clamp(0, 100);
+        let keys: Vec<String> = r
+            .keys
+            .iter()
+            .filter(|k| self.sessions.contains_key(*k))
+            .cloned()
+            .collect();
+        for k in &keys {
+            self.sessions[k].volume = value as f64 / 100.0;
+        }
+        self.apply_volume(&keys, value as f64 / 100.0);
+        self.sync();
+    }
+
+    pub fn turn_page(&mut self, steps: i64) {
+        if steps != 0 {
+            self.go_to_page((self.page as i64).saturating_add(steps));
+        }
+    }
+
+    pub fn go_to_page(&mut self, index: i64) {
+        let new = index.min(self.pages.len() as i64 - 1).max(0) as usize;
+        if new != self.page {
+            self.page = new;
+            self.sync();
+        }
+    }
+
+    /// Mute all of `keys`, or unmute them all if every one is muted already.
+    pub fn toggle_mute(&mut self, keys: &[String]) {
+        let found: Vec<String> = keys
+            .iter()
+            .filter(|k| self.sessions.contains_key(*k))
+            .cloned()
+            .collect();
+        if found.is_empty() {
+            return;
+        }
+        let muted = !found.iter().all(|k| self.sessions[k].muted);
+        for k in &found {
+            self.sessions[k].muted = muted;
+        }
+        for k in &found {
+            if let Err(e) = self.audio.set_mute(k, muted) {
+                log::warn!("mute failed: {e}");
+                break;
+            }
+        }
+        self.sync();
+    }
+
+    fn button(&mut self, n: i64) {
+        if (1..=N as i64).contains(&n) {
+            if let Some(r) = &self.visible()[n as usize - 1] {
+                self.toggle_mute(&r.keys);
+            }
+            return;
+        }
+        let action = self
+            .config
+            .buttons
+            .get(&n.to_string())
+            .cloned()
+            .unwrap_or_default();
+        match action.as_str() {
+            "mute_master" => self.toggle_mute(&[MASTER.to_string()]),
+            "page_next" => self.turn_page(1),
+            "page_previous" => self.turn_page(-1),
+            "" => {}
+            other => (self.media)(other),
+        }
+    }
+
+    // ------------------------------------------------------------ for the windows
+
+    /// Everything the windows show (the engine adds status, connection and update state).
+    pub fn snapshot(&self) -> Snapshot {
+        let pages = self
+            .pages
+            .iter()
+            .enumerate()
+            .map(|(pi, p)| PageView {
+                name: p.name.clone(),
+                extra: p.extra,
+                faders: p
+                    .faders
+                    .iter()
+                    .enumerate()
+                    .map(|(fi, r)| FaderView {
+                        slot: if p.extra {
+                            None
+                        } else {
+                            self.config
+                                .pages
+                                .get(pi)
+                                .and_then(|cp| cp.faders.get(fi))
+                                .cloned()
+                        },
+                        fader: r.as_ref().map(|r| FaderState {
+                            slot_type: r.slot_type.clone(),
+                            label: r.label.clone(),
+                            name: r.name.clone(),
+                            keys: r.keys.clone(),
+                            icon_key: r.icon_key.clone(),
+                            volume: r.volume,
+                            muted: r.muted,
+                            note: r.note.clone(),
+                            color: format!("{:06X}", self.color_of(r)),
+                            chosen_color: r.color.clone(),
+                            idle: r.idle(),
+                            group_id: r.group_id.clone(),
+                        }),
+                    })
+                    .collect(),
+            })
+            .collect();
+        Snapshot {
+            status: String::new(),
+            connection: None,
+            mode: self.mode.clone(),
+            attached: self.attached(),
+            console_version: self.console_version.clone(),
+            pages,
+            page: self.page,
+            sessions: self
+                .sessions
+                .values()
+                .filter(|s| s.key != MASTER)
+                .map(SessionView::from)
+                .collect(),
+            master: self.sessions.get(MASTER).map(SessionView::from),
+            console_settings: self.console_settings.clone(),
+            console_info: self.console_info.clone(),
+            settings_loaded: self.settings_loaded,
+            areas: self.areas.clone(),
+            restarting: self.restarting,
+            update: UpdateState::default(),
+            config: self.config.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use base64::Engine as _;
+    use serde_json::json;
+
+    use super::*;
+    use crate::audio::FakeAudio;
+    use crate::icons::{IconInfo, MemoryIconStore};
+
+    /// The lines sent to the console.
+    #[derive(Clone, Default)]
+    struct Lines(Arc<Mutex<Vec<String>>>);
+
+    impl Lines {
+        fn sink(&self) -> Sink {
+            let lines = self.0.clone();
+            Box::new(move |line| lines.lock().unwrap().push(line.to_string()))
+        }
+        fn all(&self) -> Vec<String> {
+            self.0.lock().unwrap().clone()
+        }
+        fn clear(&self) {
+            self.0.lock().unwrap().clear();
+        }
+        fn kind(&self, kind: &str) -> Vec<String> {
+            let prefix = format!("{kind} ");
+            self.all()
+                .into_iter()
+                .filter(|l| l.starts_with(&prefix))
+                .collect()
+        }
+        fn has(&self, line: &str) -> bool {
+            self.all().iter().any(|l| l == line)
+        }
+        fn count(&self, line: &str) -> usize {
+            self.all().iter().filter(|l| *l == line).count()
+        }
+    }
+
+    /// A clock the test moves by hand.
+    #[derive(Clone)]
+    struct FakeClock(Arc<Mutex<f64>>);
+
+    impl FakeClock {
+        fn now(&self) -> f64 {
+            *self.0.lock().unwrap()
+        }
+        fn advance(&self, secs: f64) {
+            *self.0.lock().unwrap() += secs;
+        }
+    }
+
+    const APPS: [(&str, &str, f64); 6] = [
+        (MASTER, "Master", 0.5),
+        ("spotify.exe", "Spotify", 0.8),
+        ("discord.exe", "Discord", 0.3),
+        ("chrome.exe", "Chrome", 1.0),
+        ("game.exe", "Game", 0.6),
+        ("obs64.exe", "Obs64", 0.2),
+    ];
+
+    /// Master on fader 1, as the default was before the knob took over the master volume.
+    fn old_default_pages() -> Vec<crate::config::Page> {
+        vec![crate::config::Page::new(
+            "Main",
+            vec![Slot::master(), Slot::auto(), Slot::auto(), Slot::auto()],
+        )]
+    }
+
+    struct T {
+        c: Controller,
+        fake: FakeAudio,
+        sent: Lines,
+        clock: FakeClock,
+    }
+
+    fn make_with(apps: &[(&str, &str, f64)], setup: impl FnOnce(&mut Config)) -> T {
+        let fake = FakeAudio::new(apps.iter().map(|(k, n, v)| Session::new(k, n, *v, false)));
+        let mut store = MemoryIconStore::new();
+        for (k, _, _) in apps {
+            store.insert(k, None); // pretend icon lookups already ran (no app has an icon)
+        }
+        let mut cfg = Config {
+            pages: old_default_pages(),
+            ..Config::default()
+        };
+        setup(&mut cfg);
+        let clock = FakeClock(Arc::new(Mutex::new(1000.0)));
+        let c2 = clock.clone();
+        let mut c = Controller::new(Box::new(fake.clone()), cfg, Box::new(store))
+            .with_clock(Box::new(move || c2.now()));
+        let sent = Lines::default();
+        c.attach(sent.sink());
+        T {
+            c,
+            fake,
+            sent,
+            clock,
+        }
+    }
+
+    fn make() -> T {
+        make_with(&APPS, |_| {})
+    }
+
+    fn approx(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-6
+    }
+
+    #[test]
+    fn test_first_page_sent() {
+        let T { mut c, sent, .. } = make();
+        c.refresh();
+        assert_eq!(sent.all()[0], "PAGE Main|page 1 of 2");
+        assert_eq!(
+            sent.kind("CH"),
+            [
+                "CH 1 - 50 0 Master",
+                "CH 2 - 80 0 Spotify",
+                "CH 3 - 30 0 Discord",
+                "CH 4 - 100 0 Chrome"
+            ]
+        );
+        assert_eq!(sent.kind("COLOR").len(), 4);
+        sent.clear();
+        c.refresh();
+        assert_eq!(sent.all(), Vec::<String>::new()); // nothing changed, nothing sent
+    }
+
+    #[test]
+    fn test_press_and_turn_pages_and_clears_unused_faders() {
+        let T { mut c, sent, .. } = make();
+        c.refresh();
+        sent.clear();
+        c.handle_line("ENCP 1");
+        assert_eq!(sent.all()[0], "PAGE More apps|page 2 of 2");
+        assert_eq!(sent.kind("CH"), ["CH 1 - 60 0 Game", "CH 2 - 20 0 Obs64"]);
+        assert_eq!(sent.kind("CLR"), ["CLR 3", "CLR 4"]);
+        sent.clear();
+        c.handle_line("ENCP 5"); // already on the last page
+        assert!(sent.kind("PAGE").is_empty() && sent.kind("CH").is_empty());
+        c.handle_line("ENCP -1");
+        assert_eq!(sent.kind("CH")[0], "CH 1 - 50 0 Master");
+    }
+
+    #[test]
+    fn test_knob_turns_master_volume_and_shows_the_dial() {
+        let T {
+            mut c, fake, sent, ..
+        } = make();
+        c.refresh();
+        assert!(sent.has("MASTER 50 0")); // the main screen becomes the master dial
+        sent.clear();
+        c.handle_line("ENC 3"); // 3 clicks x 2% (the default step)
+        assert!(approx(fake.get(MASTER).volume, 0.56));
+        assert!(sent.has("MASTER 56 0"));
+        assert!(sent.has("VOL 1 56")); // fader 1 shows the master volume: it follows
+        assert_eq!(c.page, 0);
+        sent.clear();
+        c.handle_line("ENC -100"); // stops at 0
+        assert_eq!(fake.get(MASTER).volume, 0.0);
+        c.handle_line("ENCBTN");
+        c.refresh();
+        assert!(sent.has("MASTER 0 1")); // muted
+                                         // swapped: turning pages, pressing and turning sets the master volume
+        c.config.knob = "pages".into();
+        sent.clear();
+        c.refresh();
+        assert_eq!(sent.count("MASTER -"), 1); // back to the plain page screen
+        c.handle_line("ENC 1");
+        assert_eq!(c.page, 1);
+        c.handle_line("ENCP 5");
+        assert!(approx(fake.get(MASTER).volume, 0.10));
+    }
+
+    #[test]
+    fn test_master_dial_is_sent_again_after_the_console_restarts() {
+        let T { mut c, sent, .. } = make();
+        c.refresh();
+        sent.clear();
+        c.refresh();
+        assert!(sent.kind("MASTER").is_empty()); // nothing changed
+        c.handle_line("HELLO FaderConsole 0.4.0 4");
+        c.refresh();
+        assert!(sent.has("MASTER 50 0"));
+    }
+
+    #[test]
+    fn test_knob_off_never_sends_the_dial() {
+        let T { mut c, sent, .. } = make_with(&APPS, |cfg| cfg.knob = "pages".into());
+        c.refresh();
+        assert!(sent.kind("MASTER").is_empty());
+    }
+
+    #[test]
+    fn test_hand_move_sets_volume_without_echo() {
+        let T {
+            mut c, fake, sent, ..
+        } = make();
+        c.refresh();
+        sent.clear();
+        c.handle_line("FADER 2 25");
+        assert!(approx(fake.get("spotify.exe").volume, 0.25));
+        c.refresh();
+        assert!(sent.kind("VOL").is_empty());
+    }
+
+    #[test]
+    fn test_pc_change_moves_fader_but_not_right_after_hand_move() {
+        let T {
+            mut c,
+            fake,
+            sent,
+            clock,
+        } = make();
+        c.refresh();
+        sent.clear();
+        fake.update("discord.exe", |s| s.volume = 0.9);
+        c.refresh();
+        assert_eq!(sent.kind("VOL"), ["VOL 3 90"]);
+
+        c.handle_line("FADER 3 40");
+        fake.update("discord.exe", |s| s.volume = 0.7); // e.g. the app changed it itself
+        sent.clear();
+        c.refresh();
+        assert!(sent.kind("VOL").is_empty()); // still within the hand-move hold
+        c.sent[2].hand_until = clock.now() - 1.0;
+        c.refresh();
+        assert_eq!(sent.kind("VOL"), ["VOL 3 70"]);
+    }
+
+    #[test]
+    fn hand_hold_ends_after_one_second() {
+        // the same as above, with the clock moving instead of the hold being cut short
+        let T {
+            mut c,
+            fake,
+            sent,
+            clock,
+        } = make();
+        c.refresh();
+        c.handle_line("FADER 3 40");
+        fake.update("discord.exe", |s| s.volume = 0.7);
+        sent.clear();
+        clock.advance(0.99);
+        c.refresh();
+        assert!(sent.kind("VOL").is_empty());
+        clock.advance(0.02);
+        c.refresh();
+        assert_eq!(sent.kind("VOL"), ["VOL 3 70"]);
+    }
+
+    #[test]
+    fn test_buttons_mute_and_encoder_click_mutes_master() {
+        let T {
+            mut c, fake, sent, ..
+        } = make();
+        c.refresh();
+        sent.clear();
+        c.handle_line("BTN 2 1");
+        assert!(fake.get("spotify.exe").muted);
+        assert!(sent.has("MUTE 2 1"));
+        c.handle_line("BTN 2 0"); // release does nothing
+        assert!(fake.get("spotify.exe").muted);
+        c.handle_line("ENCBTN");
+        assert!(fake.get(MASTER).muted);
+        assert!(sent.has("MUTE 1 1"));
+    }
+
+    #[test]
+    fn test_joined_fader_moves_and_mutes_every_member() {
+        let T {
+            mut c, fake, sent, ..
+        } = make_with(&APPS, |cfg| {
+            cfg.pages = vec![crate::config::Page::new(
+                "Chat",
+                vec![
+                    Slot::joined("j1"),
+                    Slot::empty(),
+                    Slot::empty(),
+                    Slot::empty(),
+                ],
+            )];
+            cfg.joined = serde_json::from_value(json!([{"id": "j1", "name": "Voice",
+                "apps": ["discord.exe", "chrome.exe"], "color": "FF0000"}]))
+            .unwrap();
+            cfg.extra_pages = false;
+        });
+        c.refresh();
+        assert_eq!(sent.kind("CH"), ["CH 1 - 100 0 Voice"]);
+        assert!(sent.has("COLOR 1 FF0000"));
+        c.handle_line("FADER 1 35");
+        assert!(approx(fake.get("discord.exe").volume, 0.35));
+        assert!(approx(fake.get("chrome.exe").volume, 0.35));
+        c.handle_line("BTN 1 1");
+        assert!(fake.get("discord.exe").muted && fake.get("chrome.exe").muted);
+        assert!(!fake.get("spotify.exe").muted);
+    }
+
+    #[test]
+    fn test_collection_waits_then_picks_up_a_game() {
+        let game_path = "C:/Games/steamapps/common/Cool/cool.exe";
+        let T {
+            mut c, fake, sent, ..
+        } = make_with(&APPS[..3], |cfg| {
+            cfg.pages = vec![crate::config::Page::new(
+                "Play",
+                vec![
+                    Slot::collection("games"),
+                    Slot::auto(),
+                    Slot::empty(),
+                    Slot::empty(),
+                ],
+            )];
+        });
+        c.refresh();
+        assert_eq!(sent.kind("CH")[0], "CH 1 - - 0 Games"); // nothing running: idle, fader stays put
+        assert!(sent.has("NOTE 1 none running"));
+        sent.clear();
+        c.handle_line("FADER 1 70"); // ignored while idle
+        assert!(sent.kind("VOL").is_empty());
+
+        fake.add(Session::new("cool.exe", "Cool", 0.45, false).with_path(game_path));
+        c.icons.insert("cool.exe", None);
+        c.refresh();
+        assert_eq!(sent.kind("CH")[0], "CH 1 - 45 0 Cool");
+        assert!(sent.has("NOTE 1 Games"));
+        c.handle_line("FADER 1 20");
+        assert!(approx(fake.get("cool.exe").volume, 0.2));
+    }
+
+    #[test]
+    fn test_needicon_gets_pixels() {
+        let T { mut c, sent, .. } = make();
+        let info = IconInfo::from_rgb("spotify.exe", &[30, 215, 96].repeat(64 * 64), None).unwrap();
+        c.icons.insert("spotify.exe", Some(info.clone()));
+        c.refresh();
+        assert!(sent.has(&format!("CH 2 {} 80 0 Spotify", info.id)));
+        sent.clear();
+        c.handle_line(&format!("NEEDICON {}", info.id));
+        let all = sent.all();
+        assert_eq!(all.len(), 1);
+        assert!(all[0].starts_with(&format!("ICON {} 64 64 ", info.id)));
+        sent.clear();
+        c.handle_line("NEEDICON unknown");
+        assert!(sent.all().is_empty());
+    }
+
+    #[test]
+    fn test_reattach_resends_everything_and_snapshot_without_console() {
+        let T { mut c, .. } = make();
+        c.detach();
+        c.refresh();
+        let snap = c.snapshot();
+        assert!(!snap.attached);
+        assert_eq!(
+            snap.pages[0].faders[1].fader.as_ref().unwrap().name,
+            "Spotify"
+        );
+        let sent2 = Lines::default();
+        c.attach(sent2.sink());
+        c.refresh();
+        assert_eq!(sent2.kind("CH").len(), 4);
+        assert!(sent2.all()[0].starts_with("PAGE"));
+    }
+
+    #[test]
+    fn test_new_apps_are_remembered() {
+        let T { mut c, .. } = make_with(&APPS[..2], |_| {});
+        c.refresh();
+        assert_eq!(
+            c.config.known_apps["spotify.exe"].get("name"),
+            Some("Spotify")
+        );
+        assert!(!c.config.known_apps.contains_key(MASTER));
+    }
+
+    #[test]
+    fn test_console_info() {
+        let T { mut c, .. } = make();
+        c.handle_line("HELLO FaderConsole 0.1.0 4");
+        c.handle_line("MODE home");
+        assert_eq!(c.console_version.as_deref(), Some("0.1.0"));
+        assert_eq!(c.mode, "home");
+        assert!(c.take_status_changed() && !c.take_status_changed());
+    }
+
+    #[test]
+    fn test_console_settings_areas_and_preview() {
+        let T { mut c, sent, .. } = make();
+        c.handle_line("HELLO FaderConsole 0.3.0 4");
+        assert!(sent.has("GETSET") && sent.has("GETAREAS"));
+        for line in [
+            "SET backlight 180",
+            "SET haUrl http://ha.local:8123",
+            "SET hiddenAreas",
+            "INFO ha online",
+            "INFO wifi My Net",
+            "SETEND",
+            "AREA kitchen 0 Kitchen",
+            "AREA garage 1 Big Garage",
+            "AREAEND",
+        ] {
+            c.handle_line(line);
+        }
+        let s = c.snapshot();
+        assert!(s.settings_loaded && s.console_settings["backlight"] == "180");
+        assert_eq!(s.console_settings["haUrl"], "http://ha.local:8123");
+        assert_eq!(s.console_settings["hiddenAreas"], "");
+        assert_eq!(s.console_info["wifi"], "My Net");
+        let area = |id: &str, hidden, name: &str| Area {
+            id: id.into(),
+            hidden,
+            name: name.into(),
+        };
+        assert_eq!(
+            s.areas,
+            [
+                area("kitchen", false, "Kitchen"),
+                area("garage", true, "Big Garage")
+            ]
+        );
+
+        c.change_setting("mainFlip", true.into());
+        c.change_setting("haToken", "secret".into());
+        assert_eq!(
+            sent.all()[sent.all().len() - 2..],
+            ["SET mainFlip 1", "SET haToken secret"]
+        );
+        assert_eq!(c.snapshot().console_settings["haToken"], "1"); // the token itself isn't kept
+
+        c.set_preview(true);
+        c.set_preview(true);
+        assert_eq!(sent.count("PREVIEW 1"), 1);
+        let pixel = 0x001Fu16.to_le_bytes();
+        let mut raw = vec![0x80 | 127];
+        raw.extend(pixel);
+        raw.push(0x80 | 127);
+        raw.extend(pixel); // 258 pixels
+        let data = base64::engine::general_purpose::STANDARD.encode(raw);
+        c.handle_line(&format!("SCR 2 2 129 {data}"));
+        let screen = &c.screens[&2];
+        assert_eq!((screen.width, screen.height), (2, 129));
+        assert_eq!(screen.pixels.len(), 2 * 129 * 2);
+        c.set_preview(false);
+        assert_eq!(sent.all().last().unwrap(), "PREVIEW 0");
+        assert!(c.screens.is_empty());
+
+        c.handle_line("RESTART");
+        assert!(c.snapshot().restarting);
+        c.attach(Box::new(|_| {})); // new connection: settings start again
+        assert!(!c.settings_loaded && c.console_settings.is_empty() && c.areas.is_empty());
+    }
+
+    #[test]
+    fn ha_token_cleared_shows_zero() {
+        let T { mut c, sent, .. } = make();
+        c.change_setting("haToken", "-".into());
+        assert_eq!(c.console_settings["haToken"], "0");
+        assert!(sent.has("SET haToken -"));
+        c.change_setting("haToken", "".into());
+        assert_eq!(c.console_settings["haToken"], "");
+        assert!(sent.has("SET haToken"));
+    }
+
+    #[test]
+    fn window_actions() {
+        let T {
+            mut c, fake, sent, ..
+        } = make();
+        c.refresh();
+        sent.clear();
+        // drag fader 3 (Discord) in the window: the volume changes and the motor follows
+        c.set_from_window(0, 2, 65);
+        assert!(approx(fake.get("discord.exe").volume, 0.65));
+        assert_eq!(sent.kind("VOL"), ["VOL 3 65"]);
+        c.set_from_window(5, 0, 10); // no such page
+        c.set_master(80);
+        assert!(approx(fake.get(MASTER).volume, 0.8));
+        assert!(sent.has("MASTER 80 0") && sent.has("VOL 1 80"));
+        c.go_to_page(9);
+        assert_eq!(c.page, 1);
+        c.go_to_page(-3);
+        assert_eq!(c.page, 0);
+        c.toggle_mute(&["spotify.exe".into(), "discord.exe".into()]);
+        assert!(fake.get("spotify.exe").muted && fake.get("discord.exe").muted);
+        c.toggle_mute(&["spotify.exe".into(), "discord.exe".into()]);
+        assert!(!fake.get("spotify.exe").muted && !fake.get("discord.exe").muted);
+        sent.clear();
+        c.reload_console_settings();
+        assert_eq!(sent.all(), ["GETSET", "GETAREAS"]);
+    }
+
+    #[test]
+    fn media_and_page_buttons() {
+        let pressed = Arc::new(Mutex::new(Vec::<String>::new()));
+        let p2 = pressed.clone();
+        let T { c, fake, .. } = make();
+        let mut c = c.with_media(Box::new(move |a| p2.lock().unwrap().push(a.into())));
+        c.config.buttons.insert("9".into(), "page_next".into());
+        c.refresh();
+        c.handle_line("BTN 6 1");
+        c.handle_line("BTN 7 0"); // release: nothing
+        assert_eq!(*pressed.lock().unwrap(), ["play_pause"]);
+        c.handle_line("BTN 8 1");
+        assert!(fake.get(MASTER).muted);
+        c.handle_line("BTN 9 1");
+        assert_eq!(c.page, 1);
+        c.handle_line("BTN 12 1"); // not set: nothing
+        assert_eq!(pressed.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn icons_are_asked_for_once_and_resync_when_found() {
+        let fake = FakeAudio::new(
+            APPS[..2]
+                .iter()
+                .map(|(k, n, v)| Session::new(k, n, *v, false)),
+        );
+        let mut c = Controller::new(
+            Box::new(fake),
+            Config::default(),
+            Box::new(MemoryIconStore::new()),
+        );
+        let sent = Lines::default();
+        c.attach(sent.sink());
+        c.refresh();
+        let wanted = c.take_icon_requests();
+        assert_eq!(wanted.len(), 1);
+        assert_eq!(wanted[0].key, "spotify.exe");
+        c.refresh();
+        assert!(c.take_icon_requests().is_empty()); // already being looked up
+        assert_eq!(sent.kind("CH"), ["CH 1 - 80 0 Spotify"]);
+        let info = IconInfo::from_rgb("spotify.exe", &[0, 0, 0].repeat(64 * 64), Some(0x123456));
+        c.icon_loaded("spotify.exe", info.clone());
+        let id = info.unwrap().id;
+        assert!(sent.has(&format!("CH 1 {id} 80 0 Spotify")));
+        assert!(sent.has("COLOR 1 123456"));
+    }
+
+    #[test]
+    fn reading_volumes_fails_quietly_and_keeps_the_last_state() {
+        let T {
+            mut c, fake, sent, ..
+        } = make();
+        c.refresh();
+        sent.clear();
+        *fake.fail.lock().unwrap() = Some("no output device".into());
+        c.refresh();
+        c.refresh();
+        assert!(sent.all().is_empty());
+        assert_eq!(c.sessions.len(), APPS.len());
+        *fake.fail.lock().unwrap() = None;
+        fake.update("chrome.exe", |s| s.volume = 0.5);
+        c.refresh();
+        assert_eq!(sent.kind("VOL"), ["VOL 4 50"]);
+    }
+
+    #[test]
+    fn snapshot_has_what_the_windows_draw() {
+        let T { mut c, .. } = make();
+        c.refresh();
+        let snap = c.snapshot();
+        assert_eq!(snap.master.as_ref().unwrap().volume, 0.5);
+        assert_eq!(snap.sessions.len(), APPS.len() - 1);
+        assert_eq!(snap.pages.len(), 2);
+        let first = &snap.pages[0].faders[0];
+        assert_eq!(first.slot, Some(Slot::master()));
+        let master = first.fader.as_ref().unwrap();
+        assert_eq!(master.color, "3DA5FF");
+        assert_eq!(snap.pages[1].faders[0].slot, None); // "More apps": nothing configured
+        let v = serde_json::to_value(&snap).unwrap();
+        assert_eq!(v["pages"][0]["faders"][1]["fader"]["type"], "auto");
+        assert_eq!(v["pages"][0]["faders"][1]["slot"]["type"], "auto");
+        assert_eq!(v["config"]["knob"], "master");
+    }
+
+    /// Replays `tests/fixtures/controller_trace.json`: random runs of the Python app's controller
+    /// (made by `gen_controller_trace.py`) with every line it sent after each step. This
+    /// controller must send exactly the same lines and leave the same volumes and page.
+    #[test]
+    fn same_lines_as_the_python_controller() {
+        let runs: Vec<Value> =
+            serde_json::from_str(include_str!("../tests/fixtures/controller_trace.json")).unwrap();
+        assert!(runs.len() >= 30);
+        for run in runs {
+            let seed = &run["seed"];
+            let cfg_json = &run["config"];
+            // like Python's Config(**cfg): taken as it is, not tidied
+            let mut cfg = Config {
+                pages: serde_json::from_value(cfg_json["pages"].clone()).unwrap(),
+                joined: serde_json::from_value(cfg_json["joined"].clone()).unwrap(),
+                collections: serde_json::from_value(cfg_json["collections"].clone()).unwrap(),
+                ..Config::default()
+            };
+            for (k, v) in cfg_json.as_object().unwrap() {
+                if !["pages", "joined", "collections"].contains(&k.as_str()) {
+                    assert!(cfg.set_value(k, v), "{k}");
+                }
+            }
+            let session = |key: &str, name: &str, vol: &Value, muted: &Value, path: &Value| {
+                let s = Session::new(key, name, vol.as_f64().unwrap(), muted.as_bool().unwrap());
+                match path.as_str() {
+                    Some(p) => s.with_path(p),
+                    None => s,
+                }
+            };
+            let fake = FakeAudio::new(run["audio"].as_array().unwrap().iter().map(|a| {
+                session(
+                    a[0].as_str().unwrap(),
+                    a[1].as_str().unwrap(),
+                    &a[2],
+                    &a[3],
+                    &a[4],
+                )
+            }));
+            let mut store = MemoryIconStore::new();
+            store.insert(MASTER, None);
+            for st in run["steps"].as_array().unwrap() {
+                if let Some(k) = st["step"]["session"].as_str() {
+                    store.insert(k, None);
+                }
+            }
+            for a in run["audio"].as_array().unwrap() {
+                store.insert(a[0].as_str().unwrap(), None);
+            }
+            let clock = FakeClock(Arc::new(Mutex::new(1000.0)));
+            let c2 = clock.clone();
+            let mut c = Controller::new(Box::new(fake.clone()), cfg, Box::new(store))
+                .with_clock(Box::new(move || c2.now()))
+                .with_media(Box::new(|_| {}));
+            let sent = Lines::default();
+            c.attach(sent.sink());
+            let int = |v: &Value| v.as_i64().unwrap();
+            for (i, rec) in run["steps"].as_array().unwrap().iter().enumerate() {
+                let st = &rec["step"];
+                sent.clear();
+                if st.get("refresh").is_some() {
+                    c.refresh();
+                } else if let Some(key) = st["session"].as_str() {
+                    if st["present"].as_bool().unwrap() {
+                        let name = st["name"].as_str().unwrap();
+                        fake.add(session(key, name, &st["volume"], &st["muted"], &st["path"]));
+                    } else {
+                        fake.remove(key);
+                    }
+                } else if let Some(v) = st["master"].as_f64() {
+                    fake.update(MASTER, |m| {
+                        m.volume = v;
+                        m.muted = st["muted"].as_bool().unwrap();
+                    });
+                } else if let Some(secs) = st["advance"].as_f64() {
+                    clock.advance(secs);
+                } else if let Some(line) = st["line"].as_str() {
+                    c.handle_line(line);
+                } else if let Some(w) = st["window"].as_array() {
+                    c.set_from_window(int(&w[0]), int(&w[1]), int(&w[2]));
+                } else if let Some(p) = st.get("page") {
+                    c.go_to_page(int(p));
+                } else if let Some(keys) = st["mute"].as_array() {
+                    let keys: Vec<String> = keys
+                        .iter()
+                        .map(|k| k.as_str().unwrap().to_string())
+                        .collect();
+                    c.toggle_mute(&keys);
+                } else if let Some(knob) = st["knob"].as_str() {
+                    c.config.knob = knob.into();
+                } else {
+                    panic!("unknown step {st}");
+                }
+                let want: Vec<String> = serde_json::from_value(rec["sent"].clone()).unwrap();
+                let at = format!("seed {seed}, step {i}: {st}");
+                assert_eq!(sent.all(), want, "{at}");
+                assert_eq!(c.page as i64, int(&rec["page"]), "{at}");
+                if let Some(audio) = rec["audio"].as_object() {
+                    let ours = fake.items.lock().unwrap();
+                    let keys: Vec<&String> = ours.keys().collect();
+                    assert_eq!(keys, audio.keys().collect::<Vec<_>>(), "{at}");
+                    for (k, v) in audio {
+                        let s = &ours[k];
+                        assert!(
+                            (s.volume - v[0].as_f64().unwrap()).abs() < 1e-9,
+                            "{at}: {k}"
+                        );
+                        assert_eq!(s.muted, v[1].as_bool().unwrap(), "{at}: {k}");
+                    }
+                }
+            }
+        }
+    }
+}

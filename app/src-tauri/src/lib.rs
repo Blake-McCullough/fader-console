@@ -3,6 +3,7 @@
 pub mod audio;
 pub mod cli;
 pub mod config;
+pub mod controller;
 pub mod diagnose;
 pub mod icons;
 pub mod layout;
