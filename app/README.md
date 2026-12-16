@@ -3,6 +3,8 @@
 The next version of the PC app: a Rust core with a web front end, built with Tauri 2. It will
 replace the Python app in [`pc/`](../pc) once it does everything that one does. Until then the
 releases still ship the Python app, and the builds from this folder are test downloads only.
+[`PARITY.md`](PARITY.md) says where it stands against the spec's parity checklist and what is
+still to try on Windows and with a real console.
 
 | Folder | Contents |
 |---|---|
@@ -136,7 +138,8 @@ cargo run -- --quit                               # a third: stops it
 ## The windows and the tray
 
 - **Main window** (design A): Faders, Collections, Joined apps, Apps, Console, Updates.
-  Closing it hides it; the app keeps running in the tray. Without a tray (e.g. GNOME without
+  It's made the first time it's shown (an app started in the tray runs no web view until
+  then); closing it hides it; the app keeps running in the tray. Without a tray (e.g. GNOME without
   the AppIndicator extension) the window opens at start and starting the app again shows it.
 - **Tray flyout** (design C): the same front end at `index.html?view=flyout`, a frameless
   window fitted to its content. Windows: left-click the tray icon. Linux: "Quick controls"
