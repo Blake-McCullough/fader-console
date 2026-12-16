@@ -115,6 +115,8 @@ pub struct Options {
     pub connector: Arc<dyn Connector>,
     pub events: Arc<dyn Events>,
     pub icons: IconWorker,
+    /// Presses media keys for buttons 5 and up (None: only logged).
+    pub media: Option<crate::controller::MediaKeys>,
     /// Sent in `HELLO`.
     pub version: String,
 }
@@ -379,8 +381,11 @@ impl Engine {
             AudioSource::Inline(b) => (b, None),
         };
         let started = Instant::now();
-        let c = Controller::new(control, opts.config, Box::new(MemoryIconStore::new()))
+        let mut c = Controller::new(control, opts.config, Box::new(MemoryIconStore::new()))
             .with_clock(Box::new(move || started.elapsed().as_secs_f64()));
+        if let Some(media) = opts.media {
+            c = c.with_media(media);
+        }
         let (icon_tx, icon_rx) = mpsc::unbounded_channel();
         let (icon_jobs, icon_inline) = match opts.icons {
             IconWorker::Thread(lookup) => (Some(icon_thread(lookup, icon_tx.clone())), None),

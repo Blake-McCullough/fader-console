@@ -12,6 +12,7 @@ pub mod icons;
 pub mod instance;
 pub mod layout;
 pub mod logging;
+pub mod media;
 pub mod protocol;
 pub mod py;
 pub mod transport;

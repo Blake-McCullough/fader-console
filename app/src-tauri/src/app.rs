@@ -146,6 +146,7 @@ fn options(cfg: Config, events: Arc<dyn Events>) -> Options {
         connector: Arc::new(RealConnector::new()),
         events,
         icons: IconWorker::Thread(icon_lookup()),
+        media: Some(crate::media::keys()),
         version: version::VERSION.into(),
     }
 }

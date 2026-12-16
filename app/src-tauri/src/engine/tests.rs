@@ -182,6 +182,7 @@ fn start(setup: impl FnOnce(&mut Config, &mut World)) -> H {
         connector: connector.clone(),
         events: events.clone(),
         icons: IconWorker::Inline(Arc::new(|_| None)),
+        media: None,
         version: VERSION.into(),
     });
     H {
