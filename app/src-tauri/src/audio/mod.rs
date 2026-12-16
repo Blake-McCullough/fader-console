@@ -1,6 +1,8 @@
 //! What the controller needs from the operating system's audio. The Windows and Linux backends
 //! come later; [`FakeAudio`] stands in for them in tests.
 
+pub mod thread;
+
 use indexmap::IndexMap;
 use serde::Serialize;
 
@@ -135,4 +137,37 @@ impl AudioBackend for FakeAudio {
             None => Err(AudioError(format!("no session {key}"))),
         }
     }
+}
+
+/// Stands in for the OS audio until this build has a backend for it: no sessions, and changing
+/// a volume fails.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoAudio;
+
+/// What [`NoAudio`] says when asked to change something.
+pub const NO_BACKEND: &str = "no audio backend in this build yet";
+
+impl AudioBackend for NoAudio {
+    fn sessions(&mut self) -> Result<Vec<Session>, AudioError> {
+        Ok(vec![])
+    }
+
+    fn set_volume(&mut self, _key: &str, _volume: f64) -> Result<(), AudioError> {
+        Err(AudioError(NO_BACKEND.into()))
+    }
+
+    fn set_mute(&mut self, _key: &str, _muted: bool) -> Result<(), AudioError> {
+        Err(AudioError(NO_BACKEND.into()))
+    }
+}
+
+/// A few made-up programs, for trying the app out without real audio
+/// (`FADER_CONSOLE_FAKE_AUDIO=1`).
+pub fn demo_audio() -> FakeAudio {
+    FakeAudio::new([
+        Session::new(MASTER, "Master", 0.5, false),
+        Session::new("spotify", "Spotify", 0.8, false),
+        Session::new("discord", "Discord", 0.3, false),
+        Session::new("firefox", "Firefox", 1.0, false),
+    ])
 }

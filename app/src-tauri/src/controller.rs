@@ -206,6 +206,8 @@ pub struct Snapshot {
     pub areas: Vec<Area>,
     pub restarting: bool,
     pub update: UpdateState,
+    /// Which audio backend reads the volumes (the engine fills it in).
+    pub audio_backend: String,
     pub config: Config,
 }
 
@@ -989,6 +991,7 @@ impl Controller {
             areas: self.areas.clone(),
             restarting: self.restarting,
             update: UpdateState::default(),
+            audio_backend: String::new(),
             config: self.config.clone(),
         }
     }

@@ -1,0 +1,1085 @@
+//! The engine against fake consoles and fake audio, in tokio's paused time: every wait below is
+//! virtual, so the 2 s / 6 s / 15 s timings are checked exactly and the tests run instantly.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+
+use serde_json::json;
+
+use super::*;
+use crate::audio::{FakeAudio, MASTER};
+use crate::transport::BoxFuture;
+
+const VERSION: &str = "9.9.9-test";
+
+/// The console's end of a fake link.
+struct ConsoleEnd {
+    kind: LinkKind,
+    from_app: mpsc::UnboundedReceiver<String>,
+    to_app: mpsc::UnboundedSender<String>,
+    closed: Arc<AtomicBool>,
+}
+
+impl ConsoleEnd {
+    /// Everything the app sent since the last call.
+    fn drain(&mut self) -> Vec<String> {
+        let mut lines = Vec::new();
+        while let Ok(line) = self.from_app.try_recv() {
+            lines.push(line);
+        }
+        lines
+    }
+
+    fn say(&self, line: &str) {
+        self.to_app.send(line.to_string()).unwrap();
+    }
+
+    fn closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+}
+
+/// Which consoles the fake connector finds.
+#[derive(Default)]
+struct World {
+    /// Port name of a console plugged in over USB.
+    usb: Option<String>,
+    /// Address of a console in Bluetooth range.
+    ble: Option<String>,
+    ble_connect_fails: bool,
+    ble_unavailable: Option<String>,
+    /// How long a Bluetooth search takes.
+    ble_delay: Duration,
+    usb_searches: usize,
+    usb_checks: usize,
+    /// The address each Bluetooth search was asked for.
+    ble_searches: Vec<String>,
+}
+
+struct FakeConnector {
+    world: Mutex<World>,
+    ends: mpsc::UnboundedSender<ConsoleEnd>,
+}
+
+fn fake_link(kind: LinkKind, name: &str) -> (Link, ConsoleEnd) {
+    let (to_app, lines) = mpsc::unbounded_channel();
+    let (out, from_app) = mpsc::unbounded_channel();
+    let closed = Arc::new(AtomicBool::new(false));
+    let flag = closed.clone();
+    let closer = Box::pin(async move { flag.store(true, Ordering::SeqCst) });
+    (
+        Link::new(kind, name, lines, out, closer),
+        ConsoleEnd {
+            kind,
+            from_app,
+            to_app,
+            closed,
+        },
+    )
+}
+
+impl Connector for FakeConnector {
+    fn find_usb(&self, preferred: String) -> BoxFuture<'static, Option<Link>> {
+        let mut w = self.world.lock().unwrap();
+        w.usb_searches += 1;
+        let found = w
+            .usb
+            .clone()
+            .filter(|port| preferred.is_empty() || *port == preferred)
+            .map(|port| {
+                let (link, end) = fake_link(LinkKind::Usb, &port);
+                self.ends.send(end).unwrap();
+                link
+            });
+        Box::pin(async move { found })
+    }
+
+    fn usb_available(&self, _preferred: String) -> BoxFuture<'static, bool> {
+        let mut w = self.world.lock().unwrap();
+        w.usb_checks += 1;
+        let there = w.usb.is_some();
+        Box::pin(async move { there })
+    }
+
+    fn find_ble(&self, address: String) -> BoxFuture<'static, BleOutcome> {
+        let mut w = self.world.lock().unwrap();
+        w.ble_searches.push(address.clone());
+        let delay = w.ble_delay;
+        let outcome = if let Some(e) = &w.ble_unavailable {
+            BleOutcome::Unavailable(e.clone())
+        } else {
+            match w.ble.clone() {
+                Some(addr) if address.is_empty() || address == addr => {
+                    if w.ble_connect_fails {
+                        BleOutcome::ConnectFailed("timed out connecting".into())
+                    } else {
+                        let (link, end) = fake_link(LinkKind::Ble, &addr);
+                        self.ends.send(end).unwrap();
+                        BleOutcome::Connected(link, addr)
+                    }
+                }
+                _ => BleOutcome::NotFound,
+            }
+        };
+        Box::pin(async move {
+            tokio::time::sleep(delay).await;
+            outcome
+        })
+    }
+}
+
+/// What the engine published.
+#[derive(Default)]
+struct Recorder {
+    states: Mutex<Vec<(Instant, Value)>>,
+    screens: Mutex<Vec<Screens>>,
+    quit: AtomicBool,
+}
+
+impl Events for Recorder {
+    fn state(&self, snapshot: &Snapshot) {
+        let v = serde_json::to_value(snapshot).unwrap();
+        self.states.lock().unwrap().push((Instant::now(), v));
+    }
+    fn screens(&self, screens: &Screens) {
+        self.screens.lock().unwrap().push(screens.clone());
+    }
+    fn quit(&self) {
+        self.quit.store(true, Ordering::SeqCst);
+    }
+}
+
+struct H {
+    engine: EngineHandle,
+    task: JoinHandle<()>,
+    connector: Arc<FakeConnector>,
+    ends: mpsc::UnboundedReceiver<ConsoleEnd>,
+    audio: FakeAudio,
+    events: Arc<Recorder>,
+    dir: tempfile::TempDir,
+}
+
+fn start(setup: impl FnOnce(&mut Config, &mut World)) -> H {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = Config::load_from(&dir.path().join("config.json"));
+    let mut world = World::default();
+    setup(&mut config, &mut world);
+    let audio = FakeAudio::new([
+        Session::new(MASTER, "Master", 0.5, false),
+        Session::new("spotify", "Spotify", 0.8, false),
+        Session::new("discord", "Discord", 0.3, false),
+    ]);
+    let (ends_tx, ends) = mpsc::unbounded_channel();
+    let connector = Arc::new(FakeConnector {
+        world: Mutex::new(world),
+        ends: ends_tx,
+    });
+    let events = Arc::new(Recorder::default());
+    let (engine, task) = super::start(Options {
+        config,
+        audio: AudioSource::Inline(Box::new(audio.clone())),
+        audio_name: "fake".into(),
+        connector: connector.clone(),
+        events: events.clone(),
+        icons: IconWorker::Inline(Arc::new(|_| None)),
+        version: VERSION.into(),
+    });
+    H {
+        engine,
+        task,
+        connector,
+        ends,
+        audio,
+        events,
+        dir,
+    }
+}
+
+impl H {
+    /// The next link the engine opens.
+    async fn link(&mut self) -> ConsoleEnd {
+        tokio::time::timeout(Duration::from_secs(60), self.ends.recv())
+            .await
+            .expect("no link within 60 s")
+            .unwrap()
+    }
+
+    async fn status(&self) -> String {
+        self.engine.state().await.unwrap()["status"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    fn world<R>(&self, f: impl FnOnce(&mut World) -> R) -> R {
+        f(&mut self.connector.world.lock().unwrap())
+    }
+
+    /// config.json as saved.
+    fn saved(&self) -> Value {
+        let text = std::fs::read_to_string(self.dir.path().join("config.json")).unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+
+    async fn call(&self, cmd: Command) -> Result<Value, String> {
+        self.engine.call(cmd).await
+    }
+}
+
+/// Lets the engine handle what's waiting, with (almost) no time passing.
+async fn settle() {
+    tokio::time::sleep(Duration::from_millis(1)).await;
+}
+
+/// Waits until `t0 + secs` (virtual time).
+async fn at(t0: Instant, secs: f64) {
+    tokio::time::sleep_until(t0 + Duration::from_secs_f64(secs)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn connect_says_hello_then_sends_everything() {
+    let mut h = start(|_, w| w.usb = Some("COM5".into()));
+    let mut con = h.link().await;
+    assert_eq!(con.kind, LinkKind::Usb);
+    settle().await;
+    let lines = con.drain();
+    assert_eq!(lines[0], format!("HELLO FaderConsoleApp {VERSION}"));
+    for want in [
+        "PAGE Main|",
+        "MASTER 50 0",
+        "CH 1 - 80 0 Spotify",
+        "CH 2 - 30 0 Discord",
+        "CLR 3",
+        "CLR 4",
+    ] {
+        assert!(lines.iter().any(|l| l == want), "{want} not in {lines:?}");
+    }
+    assert_eq!(h.status().await, "Connected over USB (COM5)");
+
+    con.say("HELLO FaderConsole 0.3.0 4");
+    settle().await;
+    let lines = con.drain();
+    assert!(lines.contains(&"GETSET".to_string()), "{lines:?}");
+    assert!(lines.contains(&"GETAREAS".to_string()), "{lines:?}");
+    assert_eq!(
+        h.status().await,
+        "Connected over USB (COM5) · firmware 0.3.0"
+    );
+    let state = h.engine.state().await.unwrap();
+    assert_eq!(
+        state["connection"],
+        json!({"kind": "usb", "description": "COM5", "firmware": "0.3.0"})
+    );
+    assert_eq!(state["audio_backend"], "fake");
+
+    con.say("MODE home");
+    settle().await;
+    assert_eq!(
+        h.status().await,
+        "Connected over USB (COM5) · firmware 0.3.0 · console is in smart home mode"
+    );
+    con.say("MODE pc");
+    con.say("RESTART");
+    settle().await;
+    assert_eq!(h.status().await, "The console is restarting…");
+}
+
+#[tokio::test(start_paused = true)]
+async fn console_lines_reach_the_controller() {
+    let mut h = start(|_, w| w.usb = Some("COM5".into()));
+    let mut con = h.link().await;
+    settle().await;
+    con.drain();
+    con.say("FADER 1 40");
+    settle().await;
+    assert_eq!(h.audio.get("spotify").volume, 0.4);
+    con.say("ENC 3"); // knob: master volume +6
+    settle().await;
+    assert_eq!(h.audio.get(MASTER).volume, 0.56);
+    assert!(con.drain().contains(&"MASTER 56 0".to_string()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn ping_every_2s_and_a_silent_console_is_dropped_after_6s() {
+    let mut h = start(|_, w| w.usb = Some("COM5".into()));
+    let mut con = h.link().await;
+    let t0 = Instant::now();
+    settle().await;
+    con.drain();
+    let pings = |lines: Vec<String>| lines.iter().filter(|l| *l == "PING").count();
+
+    at(t0, 1.9).await;
+    assert_eq!(pings(con.drain()), 0);
+    at(t0, 2.1).await;
+    assert_eq!(pings(con.drain()), 1);
+    at(t0, 6.1).await;
+    // 2 s, 4 s and 6 s (6 s of silence isn't more than 6 s yet)
+    assert_eq!(pings(con.drain()), 2);
+    assert!(!con.closed());
+    assert_eq!(h.status().await, "Connected over USB (COM5)");
+    at(t0, 7.9).await;
+    assert!(!con.closed());
+    at(t0, 8.1).await;
+    assert!(
+        con.closed(),
+        "dropped at the 8 s ping: nothing heard for more than 6 s"
+    );
+    assert_eq!(pings(con.drain()), 0);
+    assert_eq!(h.status().await, DISCONNECTED);
+    assert_eq!(h.world(|w| w.usb_searches), 1);
+
+    // looks again 1 s later
+    at(t0, 8.9).await;
+    assert_eq!(h.world(|w| w.usb_searches), 1);
+    let con2 = h.link().await;
+    assert!((Instant::now() - t0).as_secs_f64() >= 9.0);
+    assert_eq!(h.world(|w| w.usb_searches), 2);
+    assert!(!con2.closed());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_console_that_answers_stays_connected() {
+    let mut h = start(|_, w| w.usb = Some("COM5".into()));
+    let mut con = h.link().await;
+    let t0 = Instant::now();
+    let mut pings = 0;
+    for i in 1..=15 {
+        at(t0, 2.0 * i as f64 + 0.5).await;
+        for line in con.drain() {
+            if line == "PING" {
+                pings += 1;
+                con.say("PONG");
+            }
+        }
+    }
+    assert_eq!(pings, 15);
+    assert!(!con.closed());
+    assert_eq!(h.world(|w| w.usb_searches), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn unplugged_console_is_searched_for_again_after_1s() {
+    let mut h = start(|_, w| w.usb = Some("COM5".into()));
+    let con = h.link().await;
+    let t0 = Instant::now();
+    drop(con); // the link ends
+    settle().await;
+    assert_eq!(h.status().await, DISCONNECTED);
+    h.world(|w| w.usb = None);
+    at(t0, 1.1).await;
+    assert_eq!(h.world(|w| w.usb_searches), 2);
+    assert_eq!(h.status().await, "No console found over USB or Bluetooth");
+    // then every 3 s
+    at(t0, 4.0).await;
+    assert_eq!(h.world(|w| w.usb_searches), 2);
+    at(t0, 4.2).await;
+    assert_eq!(h.world(|w| w.usb_searches), 3);
+    h.world(|w| w.usb = Some("COM6".into()));
+    let con = h.link().await;
+    assert!((Instant::now() - t0).as_secs_f64() >= 7.0);
+    settle().await;
+    assert_eq!(h.status().await, "Connected over USB (COM6)");
+    assert!(!con.closed());
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_found_says_where_it_looked() {
+    let cases = [
+        ("usb", true, "No console found over USB", 0),
+        ("ble", true, "No console found over Bluetooth", 1),
+        ("auto", true, "No console found over USB or Bluetooth", 1),
+        ("auto", false, "No console found over USB or Bluetooth", 0),
+    ];
+    for (transport, use_ble, status, ble_searches) in cases {
+        let h = start(|c, _| {
+            c.transport = transport.into();
+            c.use_bluetooth = use_ble;
+        });
+        settle().await;
+        assert_eq!(h.status().await, status, "{transport} {use_ble}");
+        assert_eq!(h.world(|w| w.ble_searches.len()), ble_searches);
+        let usb = h.world(|w| w.usb_searches);
+        assert_eq!(usb, usize::from(transport != "ble"));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn bluetooth_problems_are_shown() {
+    let h = start(|c, w| {
+        c.transport = "ble".into();
+        w.ble_unavailable = Some("no Bluetooth adapter".into());
+    });
+    settle().await;
+    assert_eq!(
+        h.status().await,
+        "Bluetooth unavailable: no Bluetooth adapter"
+    );
+
+    let h = start(|c, w| {
+        c.transport = "ble".into();
+        w.ble = Some("AA:BB:CC:DD:EE:FF".into());
+        w.ble_connect_fails = true;
+    });
+    settle().await;
+    assert_eq!(
+        h.status().await,
+        "Found the console over Bluetooth but couldn't connect (is it paired to another PC? \
+         Use 'Pair new PC' on the console)"
+    );
+    // and tries again 3 s later
+    tokio::time::sleep(Duration::from_millis(3100)).await;
+    assert_eq!(h.world(|w| w.ble_searches.len()), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn bluetooth_address_is_remembered_and_can_be_forgotten() {
+    let mut h = start(|c, w| {
+        c.transport = "ble".into();
+        w.ble = Some("AA:BB:CC:DD:EE:FF".into());
+    });
+    let con = h.link().await;
+    settle().await;
+    assert_eq!(con.kind, LinkKind::Ble);
+    assert_eq!(
+        h.status().await,
+        "Connected over Bluetooth (AA:BB:CC:DD:EE:FF)"
+    );
+    assert_eq!(h.saved()["ble_address"], "AA:BB:CC:DD:EE:FF");
+    assert_eq!(h.world(|w| w.ble_searches.clone()), [""]);
+
+    // the next search asks for that console
+    drop(con);
+    let con = h.link().await;
+    assert_eq!(
+        h.world(|w| w.ble_searches.clone()),
+        ["", "AA:BB:CC:DD:EE:FF"]
+    );
+
+    // "Forget Bluetooth console": cleared, dropped, searched for again at once
+    let t = Instant::now();
+    h.call(Command::ForgetBle).await.unwrap();
+    settle().await;
+    assert!(con.closed());
+    assert_eq!(h.saved()["ble_address"], "AA:BB:CC:DD:EE:FF"); // found and saved again
+    assert_eq!(
+        h.world(|w| w.ble_searches.clone()),
+        ["", "AA:BB:CC:DD:EE:FF", ""]
+    );
+    assert!(Instant::now() - t < Duration::from_millis(100));
+}
+
+#[tokio::test(start_paused = true)]
+async fn auto_mode_switches_from_bluetooth_to_usb_when_plugged_in() {
+    let mut h = start(|_, w| w.ble = Some("AA:BB:CC:DD:EE:FF".into()));
+    let ble = h.link().await;
+    let t0 = Instant::now();
+    assert_eq!(ble.kind, LinkKind::Ble);
+    let mut ble = ble;
+    h.world(|w| w.usb = Some("COM5".into()));
+    for i in 1..=7 {
+        // (answer the pings so the link stays up)
+        at(t0, 2.0 * i as f64 + 0.5).await;
+        if ble.drain().contains(&"PING".to_string()) {
+            ble.say("PONG");
+        }
+    }
+    at(t0, 14.9).await;
+    assert_eq!(h.world(|w| w.usb_checks), 0);
+    assert!(!ble.closed());
+    at(t0, 15.1).await;
+    assert_eq!(h.world(|w| w.usb_checks), 1);
+    assert!(ble.closed());
+    assert_eq!(h.status().await, DISCONNECTED);
+    let usb = h.link().await;
+    assert_eq!(usb.kind, LinkKind::Usb);
+    assert!((Instant::now() - t0).as_secs_f64() >= 16.0);
+    settle().await;
+    assert_eq!(h.status().await, "Connected over USB (COM5)");
+}
+
+#[tokio::test(start_paused = true)]
+async fn bluetooth_only_mode_never_checks_usb() {
+    let mut h = start(|c, w| {
+        c.transport = "ble".into();
+        w.ble = Some("AA:BB:CC:DD:EE:FF".into());
+        w.usb = Some("COM5".into());
+    });
+    let mut ble = h.link().await;
+    let t0 = Instant::now();
+    for i in 1..=20 {
+        at(t0, 2.0 * i as f64 + 0.5).await;
+        if ble.drain().contains(&"PING".to_string()) {
+            ble.say("PONG");
+        }
+    }
+    assert_eq!(h.world(|w| (w.usb_checks, w.usb_searches)), (0, 0));
+    assert!(!ble.closed());
+}
+
+#[tokio::test(start_paused = true)]
+async fn changing_the_connection_settings_reconnects_at_once() {
+    let mut h = start(|_, w| {
+        w.usb = Some("COM5".into());
+        w.ble = Some("AA:BB:CC:DD:EE:FF".into());
+    });
+    let usb = h.link().await;
+    settle().await;
+    let t = Instant::now();
+    h.call(Command::SetConfig {
+        key: "transport".into(),
+        value: json!("ble"),
+    })
+    .await
+    .unwrap();
+    let ble = h.link().await;
+    assert!(usb.closed());
+    assert_eq!(ble.kind, LinkKind::Ble);
+    assert!(
+        Instant::now() - t < Duration::from_millis(100),
+        "no 1 s wait"
+    );
+    assert_eq!(h.saved()["transport"], "ble");
+    settle().await;
+    assert_eq!(
+        h.status().await,
+        "Connected over Bluetooth (AA:BB:CC:DD:EE:FF)"
+    );
+
+    // "Reconnect" does the same
+    h.call(Command::Reconnect).await.unwrap();
+    let again = h.link().await;
+    assert!(ble.closed());
+    assert_eq!(again.kind, LinkKind::Ble);
+
+    // a setting that isn't about the link leaves it alone
+    h.call(Command::SetConfig {
+        key: "knob_step".into(),
+        value: json!(5),
+    })
+    .await
+    .unwrap();
+    settle().await;
+    assert!(!again.closed());
+}
+
+#[tokio::test(start_paused = true)]
+async fn settings_changed_during_a_search_start_a_new_one_after_it() {
+    let mut h = start(|c, w| {
+        c.transport = "ble".into();
+        w.ble = Some("AA:BB:CC:DD:EE:FF".into());
+        w.usb = Some("COM5".into());
+        w.ble_delay = Duration::from_secs(6); // scanning
+    });
+    settle().await;
+    h.call(Command::SetConfig {
+        key: "transport".into(),
+        value: json!("usb"),
+    })
+    .await
+    .unwrap();
+    let first = h.link().await; // the scan finishes and finds the console over Bluetooth…
+    let second = h.link().await; // …which is let go for the USB one
+    assert_eq!(first.kind, LinkKind::Ble);
+    settle().await;
+    assert!(first.closed());
+    assert_eq!(second.kind, LinkKind::Usb);
+    assert_eq!(h.status().await, "Connected over USB (COM5)");
+}
+
+#[tokio::test(start_paused = true)]
+async fn audio_is_read_with_or_without_a_console() {
+    let h = start(|c, _| c.transport = "usb".into());
+    settle().await;
+    let state = h.engine.state().await.unwrap();
+    assert_eq!(state["sessions"][0]["key"], "spotify");
+    assert_eq!(state["sessions"][0]["volume"], 0.8);
+    assert_eq!(state["master"]["volume"], 0.5);
+    h.audio.update("spotify", |s| s.volume = 0.25);
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let state = h.engine.state().await.unwrap();
+    assert_eq!(state["sessions"][0]["volume"], 0.8, "not yet: every 0.3 s");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let state = h.engine.state().await.unwrap();
+    assert_eq!(state["sessions"][0]["volume"], 0.25);
+    // the apps seen were remembered in the settings file
+    assert_eq!(h.saved()["known_apps"]["discord"]["name"], "Discord");
+}
+
+#[tokio::test(start_paused = true)]
+async fn previews_stream_only_over_usb_while_the_faders_page_is_shown() {
+    let mut h = start(|_, w| {
+        w.usb = Some("COM5".into());
+        w.ble = Some("AA:BB:CC:DD:EE:FF".into());
+    });
+    let previews = |lines: Vec<String>| -> Vec<String> {
+        lines
+            .into_iter()
+            .filter(|l| l.starts_with("PREVIEW"))
+            .collect()
+    };
+    let mut usb = h.link().await;
+    usb.say("HELLO FaderConsole 0.3.0 4");
+    settle().await;
+    usb.drain();
+    h.call(Command::SetPreview { on: true }).await.unwrap();
+    assert_eq!(previews(usb.drain()), ["PREVIEW 1"]);
+    // the console sends a frame; the windows get it
+    let frame = base64::engine::general_purpose::STANDARD.encode([0x81u8, 0x00, 0xF8]);
+    usb.say(&format!("SCR 1 1 3 {frame}"));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let screens = h.events.screens.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(
+        screens.screens[&1],
+        ScreenFrame {
+            width: 1,
+            height: 3,
+            data: base64::engine::general_purpose::STANDARD.encode([0x00, 0xF8].repeat(3)),
+        }
+    );
+    // show_screens off stops them
+    h.call(Command::SetConfig {
+        key: "show_screens".into(),
+        value: json!(false),
+    })
+    .await
+    .unwrap();
+    assert_eq!(previews(usb.drain()), ["PREVIEW 0"]);
+    h.call(Command::SetConfig {
+        key: "show_screens".into(),
+        value: json!(true),
+    })
+    .await
+    .unwrap();
+    assert_eq!(previews(usb.drain()), ["PREVIEW 1"]);
+    h.call(Command::SetPreview { on: false }).await.unwrap();
+    assert_eq!(previews(usb.drain()), ["PREVIEW 0"]);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(h
+        .events
+        .screens
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .screens
+        .is_empty());
+
+    // over Bluetooth: never
+    h.call(Command::SetPreview { on: true }).await.unwrap();
+    usb.drain();
+    h.call(Command::SetConfig {
+        key: "transport".into(),
+        value: json!("ble"),
+    })
+    .await
+    .unwrap();
+    let mut ble = h.link().await;
+    ble.say("HELLO FaderConsole 0.3.0 4");
+    settle().await;
+    let lines = ble.drain();
+    assert!(!lines.iter().any(|l| l.starts_with("PREVIEW")), "{lines:?}");
+    // and back on USB they start again once the console says HELLO
+    h.call(Command::SetConfig {
+        key: "transport".into(),
+        value: json!("usb"),
+    })
+    .await
+    .unwrap();
+    let mut usb = h.link().await;
+    settle().await;
+    usb.say("HELLO FaderConsole 0.3.0 4");
+    settle().await;
+    let lines = usb.drain();
+    assert_eq!(
+        lines.iter().filter(|l| l.starts_with("PREVIEW")).count(),
+        1,
+        "{lines:?}"
+    );
+    assert!(lines.contains(&"PREVIEW 1".to_string()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn state_is_published_on_change_at_most_10_times_a_second() {
+    let h = start(|_, _| {});
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let count = || h.events.states.lock().unwrap().len();
+    let settled = count();
+    assert!(settled >= 1);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(count(), settled, "nothing changed, nothing sent");
+
+    for _ in 0..50 {
+        h.call(Command::ToggleMute {
+            keys: vec!["spotify".into()],
+        })
+        .await
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let states = h.events.states.lock().unwrap().clone();
+    let burst = &states[settled - 1..];
+    assert!(burst.len() > 5, "changes were published");
+    assert!(burst.len() <= 12, "{} in about 1 s", burst.len());
+    for pair in burst.windows(2) {
+        assert!(pair[1].0 - pair[0].0 >= PUBLISH_EVERY);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn quit_stops_the_engine_and_lets_go_of_the_console() {
+    let mut h = start(|_, w| w.usb = Some("COM5".into()));
+    let con = h.link().await;
+    settle().await;
+    h.call(Command::Quit).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(1), &mut h.task)
+        .await
+        .unwrap()
+        .unwrap();
+    settle().await;
+    assert!(con.closed());
+    assert!(h.events.quit.load(Ordering::SeqCst));
+    assert!(h.call(Command::GetState).await.is_err());
+}
+
+// ---------------------------------------------------------------- settings commands
+
+fn slot_types(saved: &Value, page: usize) -> Vec<String> {
+    saved["pages"][page]["faders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["type"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn page_commands_save_the_settings() {
+    let h = start(|_, _| {});
+    settle().await;
+    h.call(Command::SetSlot {
+        page: 0,
+        fader: 1,
+        slot: json!({"type": "app", "app": "spotify"}),
+    })
+    .await
+    .unwrap();
+    h.call(Command::SetSlot {
+        page: 0,
+        fader: 2,
+        slot: json!({"type": "nonsense"}),
+    })
+    .await
+    .unwrap();
+    let saved = h.saved();
+    assert_eq!(
+        saved["pages"][0]["faders"][1],
+        json!({"type": "app", "app": "spotify"})
+    );
+    assert_eq!(slot_types(&saved, 0), ["auto", "app", "empty", "auto"]);
+    assert!(h
+        .call(Command::SetSlot {
+            page: 3,
+            fader: 0,
+            slot: json!({"type": "master"})
+        })
+        .await
+        .is_err());
+
+    assert_eq!(
+        h.call(Command::AddPage {
+            name: "  Games ".into()
+        })
+        .await
+        .unwrap(),
+        1
+    );
+    assert_eq!(
+        h.call(Command::AddPage { name: " ".into() }).await.unwrap(),
+        2
+    );
+    let saved = h.saved();
+    assert_eq!(saved["pages"][1]["name"], "Games");
+    assert_eq!(saved["pages"][2]["name"], "Page 3");
+    assert_eq!(slot_types(&saved, 2), ["empty"; 4]);
+
+    h.call(Command::RenamePage {
+        page: 2,
+        name: " Chat ".into(),
+    })
+    .await
+    .unwrap();
+    h.call(Command::RenamePage {
+        page: 1,
+        name: "   ".into(),
+    })
+    .await
+    .unwrap();
+    h.call(Command::MovePage { from: 2, to: 0 }).await.unwrap();
+    let names = |v: &Value| -> Vec<String> {
+        v["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(names(&h.saved()), ["Chat", "Main", "Games"]);
+
+    h.call(Command::RemovePage { page: 0 }).await.unwrap();
+    h.call(Command::RemovePage { page: 1 }).await.unwrap();
+    assert_eq!(names(&h.saved()), ["Main"]);
+    assert_eq!(
+        h.call(Command::RemovePage { page: 0 }).await,
+        Err("There has to be at least one page.".into())
+    );
+    // the console follows: a page the console was on is gone, it's on page 1 again
+    let state = h.engine.state().await.unwrap();
+    assert_eq!(state["page"], 0);
+    assert_eq!(state["config"]["pages"][0]["name"], "Main");
+}
+
+#[tokio::test(start_paused = true)]
+async fn group_commands_save_the_settings() {
+    let h = start(|_, _| {});
+    settle().await;
+    let id = h
+        .call(Command::CreateGroup {
+            kind: "joined".into(),
+            name: " Voice ".into(),
+        })
+        .await
+        .unwrap();
+    let id = id.as_str().unwrap().to_string();
+    assert!(id.starts_with('j') && id.len() == 7, "{id}");
+    let coll = h
+        .call(Command::CreateGroup {
+            kind: "collection".into(),
+            name: "".into(),
+        })
+        .await
+        .unwrap();
+    let coll = coll.as_str().unwrap().to_string();
+    assert!(coll.starts_with('c'));
+
+    h.call(Command::UpdateGroup {
+        kind: "joined".into(),
+        id: id.clone(),
+        changes: json!({"apps": ["discord", "spotify"], "color": "#ff8800", "name": "Chat"}),
+    })
+    .await
+    .unwrap();
+    h.call(Command::UpdateGroup {
+        kind: "collection".into(),
+        id: coll.clone(),
+        changes: json!({"folders": ["steamapps", "  ", " Games/Heroic "]}),
+    })
+    .await
+    .unwrap();
+    assert!(h
+        .call(Command::UpdateGroup {
+            kind: "joined".into(),
+            id: id.clone(),
+            changes: json!({"folders": []}),
+        })
+        .await
+        .is_err());
+    let saved = h.saved();
+    assert_eq!(
+        saved["joined"],
+        json!([{"id": id, "name": "Chat", "apps": ["discord", "spotify"], "color": "FF8800"}])
+    );
+    let c = saved["collections"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        c,
+        json!({"id": coll, "name": "New collection", "apps": [], "color": "",
+               "folders": ["steamapps", "Games/Heroic"]})
+    );
+
+    // on a fader, then deleted: the fader is emptied
+    h.call(Command::SetSlot {
+        page: 0,
+        fader: 0,
+        slot: json!({"type": "joined", "id": id}),
+    })
+    .await
+    .unwrap();
+    let state = h.engine.state().await.unwrap();
+    let f = &state["pages"][0]["faders"][0]["fader"];
+    assert_eq!(f["type"], "joined");
+    assert_eq!(f["keys"], json!(["discord", "spotify"]));
+    h.call(Command::DeleteGroup {
+        kind: "joined".into(),
+        id: id.clone(),
+    })
+    .await
+    .unwrap();
+    let saved = h.saved();
+    assert_eq!(saved["joined"], json!([]));
+    assert_eq!(saved["pages"][0]["faders"][0], json!({"type": "empty"}));
+    assert!(h
+        .call(Command::DeleteGroup {
+            kind: "joined".into(),
+            id
+        })
+        .await
+        .is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_commands_save_the_settings() {
+    let h = start(|c, _| c.hidden = vec!["System".into()]);
+    settle().await;
+    h.call(Command::SetAppName {
+        key: "spotify".into(),
+        name: " Music ".into(),
+    })
+    .await
+    .unwrap();
+    h.call(Command::SetAppColor {
+        key: "spotify".into(),
+        color: "#1db954".into(),
+    })
+    .await
+    .unwrap();
+    h.call(Command::SetHidden {
+        key: "system".into(),
+        hidden: false,
+    })
+    .await
+    .unwrap();
+    h.call(Command::SetHidden {
+        key: "discord".into(),
+        hidden: true,
+    })
+    .await
+    .unwrap();
+    let key = h
+        .call(Command::AddProgram {
+            name: " My-Game ".into(),
+        })
+        .await
+        .unwrap();
+    let want_key = if cfg!(windows) {
+        "my-game.exe"
+    } else {
+        "my-game"
+    };
+    assert_eq!(key, want_key);
+    let saved = h.saved();
+    assert_eq!(saved["names"], json!({"spotify": "Music"}));
+    assert_eq!(saved["colors"], json!({"spotify": "1DB954"}));
+    assert_eq!(saved["hidden"], json!(["discord"]));
+    assert_eq!(
+        saved["known_apps"][want_key],
+        json!({"name": "My-Game", "path": "", "icon": ""})
+    );
+    // the console shows the new name
+    let state = h.engine.state().await.unwrap();
+    assert_eq!(state["pages"][0]["faders"][0]["fader"]["name"], "Music");
+
+    h.call(Command::SetAppName {
+        key: "spotify".into(),
+        name: "".into(),
+    })
+    .await
+    .unwrap();
+    h.call(Command::SetAppColor {
+        key: "discord".into(),
+        color: "00FF00".into(),
+    })
+    .await
+    .unwrap();
+    h.call(Command::ForgetApps {
+        keys: vec!["discord".into(), want_key.into()],
+    })
+    .await
+    .unwrap();
+    let saved = h.saved();
+    assert_eq!(saved["names"], json!({}));
+    assert_eq!(saved["colors"], json!({"spotify": "1DB954"}));
+    let known: Vec<&String> = saved["known_apps"].as_object().unwrap().keys().collect();
+    assert_eq!(known, ["spotify"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn set_config_checks_its_values() {
+    let h = start(|_, _| {});
+    settle().await;
+    let set = |key: &str, value: Value| {
+        h.engine.call(Command::SetConfig {
+            key: key.into(),
+            value,
+        })
+    };
+    set("knob", json!("pages")).await.unwrap();
+    set("knob_step", json!(4)).await.unwrap();
+    set("extra_pages", json!(false)).await.unwrap();
+    set("show_covers", json!(false)).await.unwrap();
+    set("buttons", json!({"5": "next"})).await.unwrap();
+    assert!(set("knob", json!("volume")).await.is_err());
+    assert!(set("knob_step", json!(0)).await.is_err());
+    assert!(set("knob_step", json!("x")).await.is_err());
+    assert!(set("transport", json!("wifi")).await.is_err());
+    assert!(set("pages", json!([])).await.is_err());
+    assert!(set("made_up", json!(1)).await.is_err());
+    assert!(set("check_updates", json!("yes")).await.is_err());
+    let saved = h.saved();
+    assert_eq!(saved["knob"], "pages");
+    assert_eq!(saved["knob_step"], 4);
+    assert_eq!(saved["extra_pages"], false);
+    assert_eq!(saved["show_covers"], false);
+    assert_eq!(saved["buttons"], json!({"5": "next"}));
+    assert_eq!(saved["transport"], "auto");
+    assert_eq!(saved["check_updates"], true);
+}
+
+#[tokio::test(start_paused = true)]
+async fn window_actions_reach_the_controller() {
+    let mut h = start(|_, w| w.usb = Some("COM5".into()));
+    let mut con = h.link().await;
+    settle().await;
+    con.drain();
+    h.call(Command::SetFromWindow {
+        page: 0,
+        fader: 0,
+        value: 20,
+    })
+    .await
+    .unwrap();
+    assert_eq!(h.audio.get("spotify").volume, 0.2);
+    assert!(con.drain().contains(&"VOL 1 20".to_string()));
+    h.call(Command::SetMaster { value: 70 }).await.unwrap();
+    assert_eq!(h.audio.get(MASTER).volume, 0.7);
+    assert_eq!(con.drain(), ["MASTER 70 0"]);
+    h.call(Command::ToggleMute {
+        keys: vec!["discord".into()],
+    })
+    .await
+    .unwrap();
+    assert!(h.audio.get("discord").muted);
+    assert_eq!(con.drain(), ["MUTE 2 1"]);
+    h.call(Command::ChangeSetting {
+        key: "backlight".into(),
+        value: json!(120),
+    })
+    .await
+    .unwrap();
+    h.call(Command::ReloadConsoleSettings).await.unwrap();
+    assert_eq!(con.drain(), ["SET backlight 120", "GETSET", "GETAREAS"]);
+    let state = h.engine.state().await.unwrap();
+    assert_eq!(state["console_settings"]["backlight"], "120");
+}
+
+#[test]
+fn program_names_like_the_python_app() {
+    assert_eq!(normalise_program(" Valorant ", true), "valorant.exe");
+    assert_eq!(normalise_program("game.EXE", true), "game.exe");
+    assert_eq!(normalise_program("Spotify", false), "spotify");
+    assert_eq!(normalise_program("  ", true), "");
+}

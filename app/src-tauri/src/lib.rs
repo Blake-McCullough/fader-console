@@ -5,6 +5,7 @@ pub mod cli;
 pub mod config;
 pub mod controller;
 pub mod diagnose;
+pub mod engine;
 pub mod icons;
 pub mod layout;
 pub mod protocol;

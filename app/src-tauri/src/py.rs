@@ -130,9 +130,37 @@ pub fn round(x: f64) -> i64 {
     x.round_ties_even() as i64
 }
 
+/// Python's `str.title()`: each run of letters starts upper case, the rest lower case.
+pub fn title(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_word = false;
+    for c in text.chars() {
+        if c.is_alphabetic() {
+            if in_word {
+                out.extend(c.to_lowercase());
+            } else {
+                out.extend(c.to_uppercase());
+            }
+            in_word = true;
+        } else {
+            out.push(c);
+            in_word = false;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn title_like_python() {
+        assert_eq!(title("valorant"), "Valorant");
+        assert_eq!(title("my-game2go"), "My-Game2Go");
+        assert_eq!(title("OBS64"), "Obs64");
+        assert_eq!(title(""), "");
+    }
 
     #[test]
     fn whitespace_like_python() {
