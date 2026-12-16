@@ -114,9 +114,10 @@ Also in the menu:
 | Control | PC volume mode | Smart home mode |
 |---|---|---|
 | Faders | volume of the app on that fader | brightness of that light |
-| Turn the encoder | next / previous page of apps | next / previous area |
+| Turn the encoder | master volume (the PC app can switch this to paging) | next / previous area |
+| **Press and turn** the encoder | next / previous page of apps | next / previous area |
 | Click the encoder | sent to the PC app (default: mute master) | whole area on / off |
-| **Hold** the encoder | menu (both modes) | menu (both modes) |
+| **Hold** the encoder (without turning) | menu (both modes) | menu (both modes) |
 | Buttons 1–4 | mute that fader's app (PC app decides) | toggle that fader's light |
 
 The menu has:

@@ -15,12 +15,14 @@ Unknown messages are ignored in both directions. Fader / channel numbers start a
 | `PING` | Keep-alive, send every 2 s. The console answers `PONG`. It treats the PC as gone after 6 s of silence. |
 | `PAGE <title>\|<subtitle>` | Text for the main screen, e.g. `PAGE Apps\|1-4 of 7`. |
 | `CH <n> <icon\|-> <volume\|-> <mute> <name…>` | Fader *n* now controls something. `icon` is an icon id (or `-`), volume 0–100, mute 0/1, then the display name (may contain spaces). Volume `-` means the fader is set up but has nothing to control right now (e.g. a "Games" fader with no game running): the screen shows the name greyed out and the fader stays where it is. |
-| `NOTE <n> <text…>` | Small text under fader *n*'s level bar (13 characters fit), e.g. the collection a game belongs to. Cleared by `CH` and `CLR`; `NOTE <n>` alone clears it. |
+| `NOTE <n> <text…>` | Small text at the bottom of fader *n*'s screen (13 characters fit), e.g. the collection a game belongs to. Cleared by `CH` and `CLR`; `NOTE <n>` alone clears it. |
 | `CLR <n>` | Fader *n* controls nothing. |
 | `VOL <n> <0-100>` | Volume changed on the PC: the fader moves to it. |
 | `MUTE <n> <0\|1>` | Mute changed on the PC. |
 | `COLOR <n> <RRGGBB>` | Accent / LED colour for channel *n* (hex). |
 | `ICON <id> 64 64 <base64>` | Icon pixels: 64×64 RGB565, little-endian, base64. Stored in the console's flash. Only sent when the console asks with `NEEDICON`. |
+| `ART <n> 64 64 <base64>` | A picture for fader *n* that replaces its icon, e.g. the cover of the song that's playing. Same pixel format as `ICON`, but kept in memory only. `ART <n>` alone clears it; so does `CLR`, and a `CH` with a different name or icon. |
+| `MASTER <0-100> <mute 0\|1>` | The PC's master volume. Once the console has had one, its main screen shows a master volume dial (the knob) with the page title above it. |
 | `GETSET` | Send all the console's settings: the console answers with `SET` and `INFO` lines, then `SETEND`. |
 | `SET <key> <value>` | Change a console setting (see the table below). It's saved, and the console answers with `SET <key> <value>` as it now is. |
 | `GETAREAS` | List the Home Assistant areas that have lights: the console answers with `AREA` lines, then `AREAEND`. |
@@ -35,7 +37,8 @@ Icon ids: 1–24 characters, letters, digits, `-` or `_`.
 | `HELLO FaderConsole <firmware> <faders>` | Reply to `HELLO`. |
 | `MODE <pc\|home>` | Which mode the console is in. In `home` mode the faders control lights, not the PC. |
 | `FADER <n> <0-100>` | You moved fader *n* by hand (max ~25 per second per fader). |
-| `ENC <detents>` | Encoder turned (+ clockwise). The PC app uses this to page through apps. |
+| `ENC <detents>` | Encoder turned (+ clockwise). The PC app turns the master volume with it (or pages, if set to). |
+| `ENCP <detents>` | Encoder turned while pressed in (+ clockwise). The PC app pages with it. That press sends no `ENCBTN` and doesn't open the menu. |
 | `ENCBTN` | Encoder clicked. Holding it opens the console's own menu, so that isn't sent. |
 | `BTN <n> <1\|0>` | Button *n* on the button board pressed / released. |
 | `NEEDICON <id>` | The console doesn't have this icon yet. |

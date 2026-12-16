@@ -169,8 +169,9 @@ static void menuSelect() {
   }
 }
 
-static void menuInput(const Inputs::Event &ev) {
+static void menuInput(Inputs::Event ev) {
   menuTouched = millis();
+  if (ev.type == Inputs::EvType::PressTurn) ev.type = Inputs::EvType::Turn;   // the menu doesn't care
   if (ev.type == Inputs::EvType::LongPress) { closeMenu(); return; }
   switch (view) {
     case View::List:
@@ -197,6 +198,7 @@ static void handleInput(const Inputs::Event &ev) {
   switch (ev.type) {
     case Inputs::EvType::LongPress: openMenu(); break;
     case Inputs::EvType::Turn: cur->onTurn(ev.value); break;
+    case Inputs::EvType::PressTurn: cur->onPressTurn(ev.value); break;
     case Inputs::EvType::Click: cur->onClick(); break;
     case Inputs::EvType::ButtonDown: cur->onButton(ev.value, true); break;
     case Inputs::EvType::ButtonUp: cur->onButton(ev.value, false); break;

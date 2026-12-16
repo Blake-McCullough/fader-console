@@ -4,10 +4,10 @@
 
 namespace Inputs {
 
-enum class EvType : uint8_t { None, Turn, Click, LongPress, ButtonDown, ButtonUp };
+enum class EvType : uint8_t { None, Turn, PressTurn, Click, LongPress, ButtonDown, ButtonUp };
 struct Event {
   EvType type = EvType::None;
-  int16_t value = 0;      // Turn: detents (+ = clockwise). Button: button number 0..
+  int16_t value = 0;      // Turn / PressTurn: detents (+ = clockwise). Button: button number 0..
 };
 
 void begin();

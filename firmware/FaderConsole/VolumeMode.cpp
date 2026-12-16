@@ -43,10 +43,21 @@ void VolumeMode::onPcLine(const String &line) {
     PcLink::send(String("HELLO FaderConsole ") + FW_VERSION + " " + NUM_FADERS);
     PcLink::send(String("MODE ") + (active ? "pc" : "home"));
     asked = "";
+    masterKnown = false;
     return;
   }
   if (cmd == "PING") { PcLink::send("PONG"); return; }
   if (cmd == "ICON") { handleIcon(args); return; }
+  if (cmd == "MASTER") {                                        // MASTER <0-100> <mute 0|1>
+    int vol = 0, mute = 0;
+    if (sscanf(args.c_str(), "%d %d", &vol, &mute) >= 1) {
+      masterKnown = true;
+      masterVol = constrain(vol, 0, 100);
+      masterMuted = mute != 0;
+      if (active) drawMainScreen();
+    }
+    return;
+  }
   if (cmd == "PAGE") {
     int bar = args.indexOf('|');
     pageTitle = bar < 0 ? args : args.substring(0, bar);
@@ -64,12 +75,15 @@ void VolumeMode::onPcLine(const String &line) {
     char icon[32] = "", vol[8] = "";
     int mute = 0, used = 0;
     if (sscanf(rest.c_str(), "%31s %7s %d %n", icon, vol, &mute, &used) >= 3) {
+      String newIcon = strcmp(icon, "-") == 0 ? String() : String(icon);
+      String newName = rest.substring(used);
+      if (newIcon != c.iconId || newName != c.name) c.hasArt = false;   // something else now: old cover goes
       c.assigned = true;
-      c.iconId = strcmp(icon, "-") == 0 ? String() : String(icon);
+      c.iconId = newIcon;
       c.idle = strcmp(vol, "-") == 0;                           // idle: the fader stays where it is
       if (!c.idle) c.vol = constrain(atoi(vol), 0, 100);
       c.muted = mute != 0;
-      c.name = rest.substring(used);
+      c.name = newName;
       c.note = "";
       if (c.iconId.length() && !Icons::has(c.iconId) && asked.indexOf("," + c.iconId + ",") < 0) {
         asked += "," + c.iconId + ",";
@@ -78,6 +92,8 @@ void VolumeMode::onPcLine(const String &line) {
       follow(n);
       if (active) drawFader(n);
     }
+  } else if (cmd == "ART") {
+    handleArt(n, rest);
   } else if (cmd == "NOTE") {
     c.note = rest;
     if (active) drawFader(n);
@@ -86,6 +102,7 @@ void VolumeMode::onPcLine(const String &line) {
     c.idle = false;
     c.name = "";
     c.note = "";
+    c.hasArt = false;
     if (active) drawFader(n);
   } else if (cmd == "VOL") {
     c.idle = false;
@@ -117,6 +134,25 @@ void VolumeMode::handleIcon(const String &args) {
   free(buf);
 }
 
+// ART n 64 64 <base64 RGB565 little-endian>: a picture for this fader instead of the icon (e.g. the
+// song's cover). Kept in RAM only. "ART n" alone clears it.
+void VolumeMode::handleArt(int n, const String &args) {
+  Ch &c = ch[n];
+  int w = 0, h = 0, used = 0;
+  if (sscanf(args.c_str(), "%d %d %n", &w, &h, &used) < 2 || w != Icons::SIZE || h != Icons::SIZE) {
+    c.hasArt = false;
+    if (active) drawFader(n);
+    return;
+  }
+  const size_t need = (size_t)w * h * 2;
+  if (!c.art) c.art = (uint16_t *)ps_malloc(need + 4);
+  if (!c.art) return;
+  const char *b64 = args.c_str() + used;
+  size_t outLen = 0;
+  c.hasArt = mbedtls_base64_decode((uint8_t *)c.art, need + 4, &outLen, (const unsigned char *)b64, strlen(b64)) == 0 && outLen == need;
+  if (active) drawFader(n);
+}
+
 // ------------------------------- what you do on the console ----------------------------
 void VolumeMode::onHandMove(int i, int pct) {
   lastActivity = millis();
@@ -127,6 +163,7 @@ void VolumeMode::onHandMove(int i, int pct) {
 }
 
 void VolumeMode::onTurn(int d) { lastActivity = millis(); PcLink::send("ENC " + String(d)); }
+void VolumeMode::onPressTurn(int d) { lastActivity = millis(); PcLink::send("ENCP " + String(d)); }
 void VolumeMode::onClick() { lastActivity = millis(); PcLink::send("ENCBTN"); }
 void VolumeMode::onButton(int b, bool down) { lastActivity = millis(); PcLink::send("BTN " + String(b + 1) + " " + (down ? 1 : 0)); }
 
@@ -143,7 +180,10 @@ void VolumeMode::loop() {
   bool conn = PcLink::connected();
   if (conn != wasConnected) {
     wasConnected = conn;
-    if (!conn) for (auto &c : ch) { c.assigned = false; c.idle = false; }   // PC app gone: clear the channels
+    if (!conn) {                                                       // PC app gone: clear the channels
+      for (auto &c : ch) { c.assigned = false; c.idle = false; c.hasArt = false; }
+      masterKnown = false;
+    }
     if (active) redraw();
   }
   static uint32_t lastMain = 0;
@@ -157,6 +197,7 @@ void VolumeMode::drawFader(int i) {
   v.empty = !c.assigned;
   v.name = c.name;
   v.iconId = c.iconId;
+  v.art = c.hasArt ? c.art : nullptr;
   v.glyph = c.name.equalsIgnoreCase("master") || c.name.equalsIgnoreCase("system") ? Ui::Glyph::Speaker : Ui::Glyph::Letter;
   v.pct = c.vol;
   v.muted = c.muted;
@@ -173,6 +214,10 @@ void VolumeMode::drawMainScreen() {
   String info;
   if (!PcLink::connected()) info = "Waiting for the PC app";
   else info = PcLink::usbActive() ? "Connected by USB" : "Connected by Bluetooth";
+  if (PcLink::connected() && masterKnown) {
+    Ui::drawMaster(title(), masterVol, masterMuted, pageTitle, pageSub, info, consoleStatus());
+    return;
+  }
   Ui::drawMain(title(), PcLink::connected() ? pageTitle : String("PC Volume"), PcLink::connected() ? pageSub : String(""), info, consoleStatus());
 }
 

@@ -13,6 +13,7 @@ class Mode {
   virtual void loop() = 0;                   // always called (keep connections alive)
   virtual void onHandMove(int fader, int pct) = 0;
   virtual void onTurn(int detents) = 0;
+  virtual void onPressTurn(int detents) { onTurn(detents); }   // turned while pressed in
   virtual void onClick() = 0;
   virtual void onButton(int button, bool down) = 0;
   virtual void redraw() = 0;                 // draw all screens + LEDs

@@ -13,6 +13,7 @@ class VolumeMode : public Mode {
   void loop() override;
   void onHandMove(int fader, int pct) override;
   void onTurn(int detents) override;
+  void onPressTurn(int detents) override;
   void onClick() override;
   void onButton(int button, bool down) override;
   void redraw() override;
@@ -30,17 +31,23 @@ class VolumeMode : public Mode {
     uint32_t colour = 0;
     int pendingSend = -1;                     // fader value waiting to be sent
     uint32_t lastSend = 0;
+    uint16_t *art = nullptr;                  // cover art from the PC (64x64, PSRAM), kept until cleared
+    bool hasArt = false;
   };
   Ch ch[NUM_FADERS];
   String pageTitle = "PC Volume", pageSub;
   bool wasConnected = false;
   uint32_t lastActivity = 0;
   String asked;                               // icon ids already requested (comma list)
+  bool masterKnown = false;                   // the PC sends MASTER: the main screen is the knob's dial
+  int masterVol = 0;
+  bool masterMuted = false;
 
   void drawFader(int i);
   void drawMainScreen();
   void follow(int i);                         // move fader i to the PC's volume
   void handleIcon(const String &args);
+  void handleArt(int n, const String &args);
 };
 
 extern VolumeMode volumeMode;

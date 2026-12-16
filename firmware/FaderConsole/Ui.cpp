@@ -60,6 +60,29 @@ static void drawSpeaker(GFXcanvas16 &c, int cx, int cy, uint16_t col, bool muted
 static bool mainLocked = false;
 void lockMain(bool l) { mainLocked = l; }
 
+// big number with a small "%" after it, centred at baseline y; falls back to one smaller font
+static void bigPercent(GFXcanvas16 &c, int pct, int y, uint16_t col) {
+  const int W = c.width();
+  String num(pct);
+  int16_t x1, y1, x2, y2; uint16_t w1, h1, w2, h2;
+  c.setTextSize(1);
+  c.setFont(&FreeSansBold18pt7b);
+  c.getTextBounds(num, 0, y, &x1, &y1, &w1, &h1);
+  c.setFont(&FreeSansBold9pt7b);
+  c.getTextBounds("%", 0, y, &x2, &y2, &w2, &h2);
+  int total = w1 + 2 + w2;
+  if (total > W - 2) { centred(c, &FreeSansBold12pt7b, num + "%", y, col, W - 2); return; }
+  int x = (W - total) / 2;
+  c.setTextColor(col);
+  c.setFont(&FreeSansBold18pt7b);
+  c.setCursor(x - x1, y);
+  c.print(num);
+  c.setFont(&FreeSansBold9pt7b);
+  c.setCursor(x + w1 + 2 - x2, y);
+  c.print("%");
+}
+
+// fader screen (80x160): the icon (or the song's cover), the level, then the name
 void drawChannel(int idx, const Channel &ch) {
   GFXcanvas16 &c = Screens::canvas(idx);
   c.fillScreen(BLACK);
@@ -72,40 +95,39 @@ void drawChannel(int idx, const Channel &ch) {
     return;
   }
 
-  // icon / glyph
-  bool drewIcon = ch.iconId.length() && Icons::draw(c, ch.iconId, (W - Icons::SIZE) / 2, 6);
-  if (!drewIcon) {
-    if (ch.glyph == Glyph::Bulb) drawBulb(c, W / 2, 38, acc, !ch.muted);
-    else if (ch.glyph == Glyph::Speaker) drawSpeaker(c, W / 2, 38, ch.muted || ch.idle ? GREY : acc, ch.muted);
+  // picture: cover art, else the app icon, else a glyph
+  const int px = (W - Icons::SIZE) / 2, py = 8;
+  bool drew = false;
+  if (ch.art) { c.drawRGBBitmap(px, py, ch.art, Icons::SIZE, Icons::SIZE); drew = true; }
+  else if (ch.iconId.length()) drew = Icons::draw(c, ch.iconId, px, py);
+  if (!drew) {
+    if (ch.glyph == Glyph::Bulb) drawBulb(c, W / 2, py + 32, acc, !ch.muted);
+    else if (ch.glyph == Glyph::Speaker) drawSpeaker(c, W / 2, py + 32, ch.muted || ch.idle ? GREY : acc, ch.muted);
     else {
-      c.fillRoundRect(8, 6, 64, 64, 14, ch.muted || ch.idle ? GREY : acc);
+      c.fillRoundRect(px, py, Icons::SIZE, Icons::SIZE, 14, ch.muted || ch.idle ? GREY : acc);
       String l = ch.name.length() ? String((char)toupper(ch.name[0])) : String("?");
       c.setFont(&FreeSansBold18pt7b);
       int16_t x1, y1; uint16_t w, h;
       c.getTextBounds(l, 0, 0, &x1, &y1, &w, &h);
       c.setTextColor(WHITE);
-      c.setCursor(40 - (int)w / 2 - x1, 38 + (int)h / 2);
+      c.setCursor(W / 2 - (int)w / 2 - x1, py + 32 + (int)h / 2);
       c.print(l);
     }
   }
 
-  // name, value
-  centred(c, &FreeSansBold9pt7b, ch.name, 92, ch.idle ? MID : WHITE, W - 4);
-  String val = ch.idle ? String("--") : ch.muted ? (ch.glyph == Glyph::Bulb ? String("OFF") : String("MUTE")) : String(ch.pct) + "%";
-  uint16_t valCol = ch.idle ? GREY : ch.muted ? (ch.glyph == Glyph::Bulb ? MID : RED) : WHITE;
-  centred(c, &FreeSansBold12pt7b, val, 122, valCol, W - 2);
-
-  // level bar
-  c.fillRoundRect(6, 132, W - 12, 10, 5, DARK);
-  int fill = ch.idle ? 0 : (W - 12) * ch.pct / 100;
-  if (fill > 0) c.fillRoundRect(6, 132, max(fill, 10), 10, 5, ch.muted ? GREY : acc);
+  // level (or MUTE / OFF / --), then the name
+  const int valY = 110;
+  if (ch.idle) centred(c, &FreeSansBold12pt7b, "--", valY, GREY, W - 2);
+  else if (ch.muted) centred(c, &FreeSansBold12pt7b, ch.glyph == Glyph::Bulb ? "OFF" : "MUTE", valY, ch.glyph == Glyph::Bulb ? MID : RED, W - 2);
+  else bigPercent(c, ch.pct, valY, WHITE);
+  centred(c, &FreeSansBold9pt7b, ch.name, 134, ch.idle ? MID : WHITE, W - 4);
 
   if (ch.note.length()) {
     c.setFont(nullptr);
     c.setTextSize(1);
     c.setTextColor(MID);
     int w = ch.note.length() * 6;
-    c.setCursor(max(0, (W - w) / 2), 150);
+    c.setCursor(max(0, (W - w) / 2), 146);
     c.print(ch.note);
   }
   Screens::markDirty(idx);
@@ -157,6 +179,54 @@ void drawMain(const char *modeName, const String &title, const String &subtitle,
   centred(c, L.sub, subtitle, H * 40 / 100 + L.titleGap, MID, Screens::MW - 12);
   if (info.length()) centred(c, L.info, info, H - 56 * L.tsz, MID, Screens::MW - 12);
   if (!st.motors) centred(c, L.info, "Motors off - plug in 12 V", H - 20 * L.tsz, AMBER, Screens::MW - 8);
+  Screens::markDirty(Screens::MAIN);
+}
+
+// a thick arc: 270 degrees from bottom-left, clockwise, `frac` of it filled
+static void ring(GFXcanvas16 &c, int cx, int cy, int r, int t, float frac, uint16_t track, uint16_t fill) {
+  const float a0 = 135.0f, sweep = 270.0f, step = 1.2f;
+  float aEnd = a0 + sweep * constrain(frac, 0.0f, 1.0f);
+  for (float a = a0; a <= a0 + sweep; a += step) {
+    float rad = a * DEG_TO_RAD;
+    c.fillCircle(cx + lroundf(r * cosf(rad)), cy + lroundf(r * sinf(rad)), t / 2, a <= aEnd && frac > 0 ? fill : track);
+  }
+}
+
+void drawMaster(const char *modeName, int pct, bool muted, const String &title, const String &subtitle,
+                const String &info, const Status &st) {
+  if (mainLocked) return;
+  GFXcanvas16 &c = Screens::canvas(Screens::MAIN);
+  c.fillScreen(BLACK);
+  const int W = Screens::MW, H = Screens::MH;
+  const bool big = Screens::mainLarge();
+  const MainLayout L = layout();
+  c.fillRect(0, 0, W, L.header, DARK);
+  c.setFont(nullptr);
+  c.setTextSize(L.tsz);
+  c.setTextColor(MID);
+  c.setCursor(8, L.header / 2 - 4 * L.tsz + 1);
+  c.print(modeName);
+  int x = W - 4;
+  statusDot(c, x, "HA", st.ha, 1, L.header);
+  statusDot(c, x, "WiFi", st.wifi, 1, L.header);
+  statusDot(c, x, "BT", st.ble, 1, L.header);
+  statusDot(c, x, "USB", st.usb, 1, L.header);
+
+  // the page you're on (press and turn the knob to change it)
+  const int titleY = L.header + (big ? 44 : 30);
+  centred(c, big ? &FreeSansBold18pt7b : &FreeSansBold12pt7b, title, titleY, WHITE, W - 12);
+  if (subtitle.length()) centred(c, L.info, subtitle, titleY + (big ? 30 : 20), MID, W - 12);
+
+  // master volume ring (the knob)
+  const int cx = W / 2, cy = H * (big ? 56 : 58) / 100, r = big ? 106 : 76, t = big ? 18 : 14;
+  uint16_t accent = rgb565(0x3DA5FF);
+  ring(c, cx, cy, r, t, pct / 100.0f, DARK, muted ? GREY : accent);
+  if (muted) centred(c, big ? &FreeSansBold24pt7b : &FreeSansBold18pt7b, "MUTE", cy + (big ? 12 : 8), RED, 2 * r - t - 8);
+  else centred(c, big ? &FreeSansBold24pt7b : &FreeSansBold18pt7b, String(pct) + "%", cy + (big ? 12 : 8), WHITE, 2 * r - t - 8);
+  centred(c, L.info, "Master", cy + (big ? 46 : 30), MID, W - 12);
+
+  if (info.length()) centred(c, L.info, info, H - (big ? 60 : 28), MID, W - 12);
+  if (!st.motors) centred(c, L.info, "Motors off - plug in 12 V", H - (big ? 24 : 8), AMBER, W - 8);
   Screens::markDirty(Screens::MAIN);
 }
 

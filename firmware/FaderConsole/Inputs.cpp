@@ -17,7 +17,7 @@ static void IRAM_ATTR encIsr() {
 }
 
 static int32_t encUsed = 0;
-static bool swDown = false, swLongSent = false;
+static bool swDown = false, swLongSent = false, swTurned = false;   // swTurned: turned while held down
 static uint32_t swChangeMs = 0, swDownMs = 0;
 
 // ------------------------------- button boards ----------------------------------------
@@ -76,16 +76,21 @@ void poll() {
   int32_t c = encCount;
   int steps = settings.encStepsPerDetent;
   int32_t det = (c - encUsed) / steps;
-  if (det != 0) { encUsed += det * steps; push(EvType::Turn, det); }
+  if (det != 0) {
+    encUsed += det * steps;
+    // turned while the knob is pressed in: "press and turn" (no click or long press for that press)
+    if (swDown && !swLongSent) { swTurned = true; push(EvType::PressTurn, det); }
+    else push(EvType::Turn, det);
+  }
 
-  // encoder button: click (released < 600 ms) or long press (held 600 ms)
+  // encoder button: click (released < 600 ms) or long press (held 600 ms without turning)
   bool down = digitalRead(PIN_ENC_SW) == LOW;
   if (down != swDown && now - swChangeMs > 25) {
     swDown = down; swChangeMs = now;
-    if (down) { swDownMs = now; swLongSent = false; }
-    else if (!swLongSent) push(EvType::Click, 0);
+    if (down) { swDownMs = now; swLongSent = false; swTurned = false; }
+    else if (!swLongSent && !swTurned) push(EvType::Click, 0);
   }
-  if (swDown && !swLongSent && now - swDownMs > 600) { swLongSent = true; push(EvType::LongPress, 0); }
+  if (swDown && !swLongSent && !swTurned && now - swDownMs > 600) { swLongSent = true; push(EvType::LongPress, 0); }
 
   // button boards: read when INT is low, or every 50 ms anyway
   if (boards && (digitalRead(PIN_BTN_INT) == LOW || now - lastPoll > 50)) {
