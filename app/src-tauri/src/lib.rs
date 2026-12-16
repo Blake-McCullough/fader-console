@@ -26,6 +26,14 @@ use cli::{Action, Args};
 
 /// The whole program: reads the command line and does what it asks.
 pub fn main() -> ExitCode {
+    // The AppImage starts the app inside its own (read-only) folder; go back to the folder it
+    // was started from, so relative paths (`--diagnose diag.txt`) mean what they say.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("APPIMAGE").is_some() {
+        if let Some(owd) = std::env::var_os("OWD") {
+            let _ = std::env::set_current_dir(owd);
+        }
+    }
     let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
     // The Windows release build is a windowed program with nowhere to print; borrow the
     // terminal it was started from, if any, so --version, --help and errors show up there.

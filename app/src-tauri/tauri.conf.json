@@ -30,7 +30,7 @@
     "targets": ["appimage"],
     "publisher": "Blake McCullough",
     "homepage": "https://github.com/Blake-McCullough/fader-console",
-    "category": "AudioVideo",
+    "category": "Music",
     "shortDescription": "Per-app volume on the Fader Console's motorised faders",
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.png", "icons/icon.ico"]
   }
