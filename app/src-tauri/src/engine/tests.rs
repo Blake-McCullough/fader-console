@@ -709,22 +709,27 @@ async fn state_is_published_on_change_at_most_10_times_a_second() {
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(count(), settled, "nothing changed, nothing sent");
 
-    for _ in 0..50 {
-        h.call(Command::ToggleMute {
-            keys: vec!["spotify".into()],
-        })
-        .await
-        .unwrap();
+    // A change every 20 ms for 1 s. Each one is a new master volume, so whichever way changes
+    // and publishes that fall on the same instant are ordered, every 100 ms holds a change that
+    // differs from what was last published: one state each 100 ms, 11 in all (0 to 1000 ms).
+    // (Toggling a mute instead could undo itself within 100 ms, and then whether a state went
+    // out depended on that ordering, which tokio::select! picks at random.)
+    let t0 = Instant::now();
+    for i in 0..50 {
+        h.call(Command::SetMaster { value: 51 + i }).await.unwrap();
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
     let states = h.events.states.lock().unwrap().clone();
-    let burst = &states[settled - 1..];
-    assert!(burst.len() > 5, "changes were published");
-    assert!(burst.len() <= 12, "{} in about 1 s", burst.len());
-    for pair in burst.windows(2) {
-        assert!(pair[1].0 - pair[0].0 >= PUBLISH_EVERY);
-    }
+    let burst: Vec<_> = states[settled..].iter().map(|(t, _)| *t - t0).collect();
+    let expected: Vec<Duration> = (0..=10).map(|k| PUBLISH_EVERY * k).collect();
+    assert_eq!(burst, expected, "one state per 100 ms while things change");
+    let last = &states.last().unwrap().1;
+    assert_eq!(
+        last["master"]["volume"],
+        json!(1.0),
+        "the last change got out"
+    );
 }
 
 #[tokio::test(start_paused = true)]
