@@ -135,6 +135,16 @@ fn player_props(state: &PlayerState) -> PropMap {
     let mut m = PropMap::new();
     m.insert("PlaybackStatus".into(), var(state.status.clone()));
     m.insert("Metadata".into(), var(metadata(state)));
+    // playerctl only sends a command to a player that says it takes it
+    for can in [
+        "CanControl",
+        "CanPlay",
+        "CanPause",
+        "CanGoNext",
+        "CanGoPrevious",
+    ] {
+        m.insert(can.into(), var(true));
+    }
     m
 }
 
