@@ -9,6 +9,7 @@ pub mod icons;
 pub mod layout;
 pub mod protocol;
 pub mod py;
+pub mod transport;
 pub mod version;
 #[cfg(windows)]
 mod win_console;

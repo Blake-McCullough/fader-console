@@ -7,7 +7,7 @@ description = "PC app for the Fader Console: per-app volume on motorised faders"
 authors = ["Blake McCullough"]
 repository = "https://github.com/Blake-McCullough/fader-console"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.88"
 publish = false
 
 [lib]
@@ -34,12 +34,23 @@ unicode-normalization = "0.1"
 base64 = "0.23"
 log = "0.4"
 indexmap = { version = "2", features = ["serde"] }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tracing = "0.1.45"
+tracing-appender = "0.2.6"
+futures = "0.3.34"
+uuid = "1.26.1"
+tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt", "std", "tracing-log", "smallvec"] }
+btleplug = "0.13.6"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
 
+[target."cfg(unix)".dependencies]
+libc = "0.2.191"
+
 [dev-dependencies]
 tempfile = "3"
+tokio = { version = "1.54.2", features = ["test-util", "rt-multi-thread", "macros", "sync", "time"] }
 
 [profile.release]
 codegen-units = 1

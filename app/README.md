@@ -11,9 +11,10 @@ releases still ship the Python app, and the builds from this folder are test dow
 
 ## What you need
 
-- Rust (stable, 1.85 or newer) and Node.js 22.
+- Rust (stable, 1.88 or newer) and Node.js 22.
 - **Linux:** Tauri's system libraries. On Debian/Ubuntu:
-  `sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev`
+  `sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libdbus-1-dev pkg-config`
+  (D-Bus is for Bluetooth)
 - **Windows:** the Microsoft C++ build tools and the WebView2 runtime (built into Windows 11).
 
 ## Build and run
