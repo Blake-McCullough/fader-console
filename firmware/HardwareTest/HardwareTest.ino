@@ -19,6 +19,7 @@
 bool smallInvert = true;          // 0.96" IPS screens: colours inverted (most need this)
 bool mainIsSt7796 = false;        // main screen: false = 2.8" / 3.2" ILI9341 (240x320), true = 3.5" ST7796 (320x480). "M" switches
 bool mainInvert = false;          // main screen colours inverted (TN ILI9341: off, IPS ST7796: usually on). "I" switches
+uint32_t mainSpeed = 20000000;   // main screen SPI clock; long jumper wires may need 10 MHz. "S" switches 40 / 20 / 10
 bool mainBgr = true;              // ST7796 only: swap if red and blue come out the wrong way round
 uint8_t mainRotation = 0;         // 0 / 2 portrait, 1 / 3 landscape
 const int LED_COUNT = 8;          // LEDs on the strip (J5); needs the board's 5 V regulator
@@ -276,11 +277,11 @@ static void initScreens() {
   if (mainIsSt7796) {
     if (!st7796) st7796 = new ST7796(&spi, PIN_CS_MAIN, PIN_LCD_DC);
     st7796->bgr = mainBgr;
-    st7796->begin(40000000);
+    st7796->begin(mainSpeed);
     mainLcd = st7796;
   } else {
     if (!ili9341) ili9341 = new Adafruit_ILI9341(&spi, PIN_LCD_DC, PIN_CS_MAIN, -1);   // reset comes from the I/O chip
-    ili9341->begin(40000000);
+    ili9341->begin(mainSpeed);
     mainLcd = ili9341;
   }
   mainLcd->setRotation(mainRotation);
@@ -477,6 +478,7 @@ static void help() {
       "  i   small screens: toggle colour inversion\n"
       "  I   main screen: toggle colour inversion\n"
       "  M   main screen type: ILI9341 240x320 <-> ST7796 320x480\n"
+      "  S   main screen SPI speed 40 / 20 / 10 MHz (long wires may need slower)\n"
       "  c   main screen: swap red/blue (ST7796)\n"
       "  o   main screen: rotate\n"
       "  b   backlight 25 / 50 / 100 %\n"
@@ -554,6 +556,10 @@ static void runCommand(char c) {
       if (!mainIsSt7796) { Serial.println("'c' is for the ST7796 only (type M to switch screen type)."); break; }
       mainBgr = !mainBgr; st7796->bgr = mainBgr; st7796->setRotation(mainRotation); mainPattern(); delay(2000); liveFrames();
       Serial.printf("Main screen colour order %s\n", mainBgr ? "BGR" : "RGB"); break;
+    case 'S':
+      mainSpeed = mainSpeed > 20000000 ? 20000000 : mainSpeed > 10000000 ? 10000000 : 40000000;
+      initScreens(); screensPattern(); delay(2000); liveFrames();
+      Serial.printf("Main screen SPI speed %lu MHz\n", (unsigned long)(mainSpeed / 1000000)); break;
     case 'M':
       mainIsSt7796 = !mainIsSt7796;
       mainInvert = mainIsSt7796;               // IPS ST7796 usually inverted, TN ILI9341 not
