@@ -56,6 +56,10 @@ cd app/src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnin
 `cargo test` also runs the built binary with `--version` and `--diagnose`, with no display,
 the way CI's smoke test and the self-updater do.
 
+The engine's tests run against fake consoles and fake audio in tokio's paused time, so the
+2 s ping, 6 s silence and 15 s USB check are checked exactly. `tests/command_line.rs` also runs
+the whole app headless against the pretend console below (Linux).
+
 The Rust tests carry over the Python app's tests (`pc/tests/test_protocol.py`,
 `test_layout.py`, `test_controller.py`) one for one, under the same names. Some tests check
 against output of the Python app itself, kept in `src-tauri/tests/fixtures/`:
@@ -77,8 +81,33 @@ Ubuntu 22.04 so it runs on older distros), and checks that `--version` prints th
 
 The same flags as the Python app: `--version`, `--background`, `--no-tray` / `--headless`,
 `--usb [PORT]`, `--ble [ADDRESS]`, `--list`, `--apps`, `--diagnose [FILE]`, `--quit`,
-`-v` / `--verbose`. So far `--version` and `--diagnose` work; the others are accepted and say
-they aren't implemented yet.
+`-v` / `--verbose`. Only one copy runs at a time, using the Python app's lock, so a Python
+copy and a Rust copy keep each other out too: a second start opens the first one's window
+(or just exits, with `--background`), and `--quit` closes the running copy (exit code 1 if
+none was running).
+
+There is no audio backend yet (it comes in a later step): the app reads no volumes, `--apps`
+says so, `--diagnose` reports the backend as not in this build yet, and the snapshot's
+`audio_backend` is `none (…)`. These environment variables are for trying things out:
+
+| Variable | Effect |
+|---|---|
+| `FADER_CONSOLE_FAKE_AUDIO=1` | Made-up apps (master, Spotify, Discord, Firefox) instead of the system's audio |
+| `FADER_CONSOLE_INSTANCE=<name>` | Another single-instance lock (a name on Linux, a port on Windows), so tests don't meet a running copy |
+| `FADER_CONSOLE_RESTARTED=1` | Set by the self-updater: wait up to 10 s for the old copy's lock |
+
+## Trying it without a console (Linux)
+
+A pretend console on a pseudo-terminal answers `HELLO`, `PING`, `GETSET` and `GETAREAS` and
+prints every line the app sends; type a line (`FADER 1 40`, `ENC 2`, `BTN 1 1`…) to send it
+to the app.
+
+```
+cd app/src-tauri
+cargo run --example fake_console                  # prints e.g. "fake console on /dev/pts/3"
+FADER_CONSOLE_FAKE_AUDIO=1 cargo run -- --no-tray -v --usb /dev/pts/3   # another terminal
+cargo run -- --quit                               # a third: stops it
+```
 
 ## Notes
 

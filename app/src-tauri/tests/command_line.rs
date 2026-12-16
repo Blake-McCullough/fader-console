@@ -1,6 +1,10 @@
 //! Runs the real binary the way CI's smoke test and the self-updater do: no window, no display.
 
-use std::process::Command;
+use std::io::Read;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use fader_console::version::VERSION;
 
@@ -69,16 +73,216 @@ fn bad_flags_are_refused_with_usage() {
     assert!(String::from_utf8(out.stderr).unwrap().contains("--ble"));
 }
 
-#[test]
-fn flags_not_built_yet_say_so() {
-    for flag in ["--list", "--apps", "--quit", "--no-tray"] {
-        let out = app().arg(flag).output().unwrap();
-        assert_eq!(out.status.code(), Some(1), "{flag}");
-        assert!(
-            String::from_utf8(out.stderr)
-                .unwrap()
-                .contains("not implemented yet"),
-            "{flag}"
-        );
+/// A single-instance lock of the test's own, so it never meets a copy of the app that's running.
+fn instance_name() -> String {
+    if cfg!(windows) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port().to_string()
+    } else {
+        static N: AtomicU32 = AtomicU32::new(0);
+        format!(
+            "fader-console-cli-test-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        )
     }
+}
+
+/// The app with its own settings folder and lock.
+fn isolated(dir: &Path, instance: &str) -> Command {
+    let mut cmd = app();
+    cmd.env("XDG_CONFIG_HOME", dir)
+        .env("APPDATA", dir)
+        .env("FADER_CONSOLE_INSTANCE", instance)
+        .env_remove("FADER_CONSOLE_FAKE_AUDIO")
+        .env_remove("FADER_CONSOLE_RESTARTED");
+    cmd
+}
+
+fn settings_dir(dir: &Path) -> std::path::PathBuf {
+    dir.join(if cfg!(windows) {
+        "FaderConsole"
+    } else {
+        "fader-console"
+    })
+}
+
+/// Waits for a child to end, up to `secs`.
+fn wait(child: &mut Child, secs: u64) -> Option<std::process::ExitStatus> {
+    let end = Instant::now() + Duration::from_secs(secs);
+    while Instant::now() < end {
+        if let Some(status) = child.try_wait().unwrap() {
+            return Some(status);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    None
+}
+
+#[test]
+fn quit_with_nothing_running_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = isolated(dir.path(), &instance_name())
+        .arg("--quit")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+}
+
+#[test]
+fn apps_says_there_is_no_audio_backend_yet() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = isolated(dir.path(), &instance_name())
+        .arg("--apps")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8(out.stderr)
+        .unwrap()
+        .contains("no audio backend in this build yet"));
+
+    let out = isolated(dir.path(), &instance_name())
+        .arg("--apps")
+        .env("FADER_CONSOLE_FAKE_AUDIO", "1")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    let mut lines = text.lines();
+    assert_eq!(
+        lines.next().unwrap(),
+        "key                          name                     volume"
+    );
+    assert_eq!(
+        lines.next().unwrap(),
+        "master                       Master                    50%"
+    );
+}
+
+#[test]
+fn list_probes_usb_and_bluetooth() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = isolated(dir.path(), &instance_name())
+        .arg("--list")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.starts_with("USB:\n  "), "{text}");
+    let ble = text.find("\nBluetooth (scanning 6 s):\n  ").expect(&text);
+    let last = &text[ble..];
+    assert!(
+        last.contains("none found") || last.contains("unavailable: ") || last.contains(':'),
+        "{text}"
+    );
+}
+
+#[test]
+fn only_one_copy_runs_and_quit_stops_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let name = instance_name();
+    let mut first = isolated(dir.path(), &name)
+        .args(["--no-tray", "--usb", "NO-SUCH-PORT"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // wait until it holds the lock
+    let settings = settings_dir(dir.path()).join("config.json");
+    let end = Instant::now() + Duration::from_secs(20);
+    while !settings.exists() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+
+    for flags in [&["--background"][..], &["--no-tray"][..]] {
+        let second = isolated(dir.path(), &name).args(flags).output().unwrap();
+        assert!(second.status.success(), "{flags:?}: {second:?}");
+        assert!(String::from_utf8(second.stderr)
+            .unwrap()
+            .contains("Fader Console is already running"));
+    }
+    assert!(
+        first.try_wait().unwrap().is_none(),
+        "the first copy runs on"
+    );
+
+    let quit = isolated(dir.path(), &name).arg("--quit").output().unwrap();
+    assert_eq!(quit.status.code(), Some(0));
+    let status = wait(&mut first, 10).expect("--quit stops the running copy");
+    assert!(status.success());
+    let mut log = String::new();
+    first
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut log)
+        .unwrap();
+    assert!(log.contains("No console found over USB"), "{log}");
+    assert!(log.contains("asked to quit"), "{log}");
+    // and the log file is beside them
+    let logged =
+        std::fs::read_to_string(settings_dir(dir.path()).join("fader-console.log")).unwrap();
+    assert!(logged.contains("asked to quit"), "{logged}");
+}
+
+/// The whole app, headless, against a pretend console on a pseudo-terminal.
+#[cfg(target_os = "linux")]
+#[test]
+fn headless_app_talks_to_a_console_on_a_serial_port() {
+    use fader_console::transport::pty::PtyConsole;
+
+    let console = PtyConsole::start("0.3.0").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let name = instance_name();
+    let mut app = isolated(dir.path(), &name)
+        .args(["--no-tray", "-v", "--usb", &console.path])
+        .env("FADER_CONSOLE_FAKE_AUDIO", "1")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let t = Duration::from_secs(20);
+    assert_eq!(
+        console.wait_for(t, |l| l.starts_with("HELLO")).unwrap(),
+        "HELLO FaderConsoleApp probe"
+    );
+    assert_eq!(
+        console.wait_for(t, |l| l.starts_with("HELLO")).unwrap(),
+        format!("HELLO FaderConsoleApp {VERSION}")
+    );
+    assert_eq!(console.recv_timeout(t).unwrap(), "PAGE Main|");
+    console
+        .wait_for(t, |l| l == "CH 1 - 80 0 Spotify")
+        .expect("the faders are sent");
+    console
+        .wait_for(t, |l| l == "GETSET")
+        .expect("settings asked for");
+    console.wait_for(t, |l| l == "PING").expect("kept alive");
+
+    // the console moves a fader: the app takes it and doesn't push it back
+    console.send("FADER 2 55").unwrap();
+    console.send("BTN 1 1").unwrap();
+    console
+        .wait_for(t, |l| l == "MUTE 1 1")
+        .expect("button 1 mutes fader 1");
+
+    let quit = isolated(dir.path(), &name).arg("--quit").output().unwrap();
+    assert!(quit.status.success());
+    let status = wait(&mut app, 10).expect("quits");
+    assert!(status.success());
+    let mut log = String::new();
+    app.stderr.take().unwrap().read_to_string(&mut log).unwrap();
+    assert!(
+        log.contains(&format!(
+            "Connected over USB ({}) · firmware 0.3.0",
+            console.path
+        )),
+        "{log}"
+    );
+    assert!(
+        log.contains("< FADER 2 55"),
+        "verbose logs every message: {log}"
+    );
 }

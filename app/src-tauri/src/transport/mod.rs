@@ -10,6 +10,8 @@ use std::pin::Pin;
 use tokio::sync::mpsc;
 
 pub mod ble;
+#[cfg(target_os = "linux")]
+pub mod pty;
 pub mod serial;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;

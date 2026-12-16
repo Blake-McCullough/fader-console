@@ -52,7 +52,7 @@ impl Findings {
             settings: config::config_path(),
             audio_backend: (audio_backend_name().to_string(), Check::NotBuilt),
             serial: serial_ports(),
-            bluetooth: Check::NotBuilt,
+            bluetooth: bluetooth(),
             webview: (webview_name().to_string(), webview()),
             audio_channels: None,
         }
@@ -154,6 +154,34 @@ fn webview() -> Check {
         Ok(_) => Check::Failed("no WebView runtime found".into()),
         Err(e) => Check::Failed(e.to_string()),
     }
+}
+
+/// Bluetooth is built in; whether this machine has an adapter is only reported (CI machines and
+/// many desktops have none, and the app works over USB without one).
+fn bluetooth() -> Check {
+    let adapters = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())
+        .and_then(|rt| {
+            rt.block_on(async {
+                use btleplug::api::Manager as _;
+                let found = async {
+                    let manager = btleplug::platform::Manager::new()
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    manager.adapters().await.map_err(|e| e.to_string())
+                };
+                tokio::time::timeout(std::time::Duration::from_secs(3), found)
+                    .await
+                    .map_err(|_| "no answer from the Bluetooth service".to_string())?
+            })
+        });
+    Check::Ok(match adapters {
+        Ok(a) if a.is_empty() => "no adapter here".into(),
+        Ok(a) => format!("{} adapter(s)", a.len()),
+        Err(e) => format!("no adapter here: {}", one_line(&e)),
+    })
 }
 
 fn serial_ports() -> Result<Vec<Port>, String> {
@@ -297,6 +325,8 @@ mod tests {
     fn gather_works_without_a_window() {
         let f = Findings::gather();
         assert_eq!(f.version, version::VERSION);
+        // Bluetooth is built in; a machine without an adapter isn't a failure
+        assert!(matches!(f.bluetooth, Check::Ok(_)), "{:?}", f.bluetooth);
         assert!(f.settings.ends_with("config.json"));
         let text = f.render();
         assert_eq!(

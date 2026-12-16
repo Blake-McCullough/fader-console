@@ -1,11 +1,13 @@
 //! Fader Console PC app: per-app volume on the console's motorised faders.
 
+pub mod app;
 pub mod audio;
 pub mod cli;
 pub mod config;
 pub mod controller;
 pub mod diagnose;
 pub mod engine;
+pub mod gui;
 pub mod icons;
 pub mod instance;
 pub mod layout;
@@ -52,40 +54,21 @@ pub fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        Action::Quit => not_yet("--quit"),
-        Action::List => not_yet("--list"),
-        Action::Apps => not_yet("--apps"),
-        Action::Run if args.headless => not_yet("--no-tray"),
-        Action::Run if args.background => not_yet("--background"),
-        Action::Run => run_gui(),
-    }
-}
-
-fn not_yet(flag: &str) -> ExitCode {
-    eprintln!("fader-console: {flag} is not implemented yet");
-    ExitCode::FAILURE
-}
-
-/// The app's version for the window (x.y.z, or x.y.z-dev+sha).
-#[tauri::command]
-fn app_version() -> &'static str {
-    version::VERSION
-}
-
-fn run_gui() -> ExitCode {
-    #[cfg(target_os = "linux")]
-    if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
-        eprintln!("fader-console: no display to open the window on");
-        return ExitCode::FAILURE;
-    }
-    let result = tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![app_version])
-        .run(tauri::generate_context!());
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("fader-console: {e}");
-            ExitCode::FAILURE
+        Action::Quit => {
+            if instance::send_quit() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
         }
+        Action::List => {
+            let _log = logging::init(args.verbose, &config::config_dir());
+            app::list_devices()
+        }
+        Action::Apps => {
+            let _log = logging::init(args.verbose, &config::config_dir());
+            app::list_apps()
+        }
+        Action::Run => app::run(&args),
     }
 }
