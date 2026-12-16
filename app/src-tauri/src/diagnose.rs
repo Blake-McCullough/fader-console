@@ -42,6 +42,9 @@ pub struct Findings {
     /// Keys of the audio channels found, or why none could be read (no sound server or output
     /// device here: not a failure of the build).
     pub audio_channels: Result<Vec<String>, String>,
+    /// Whether song covers can be read here (what was found), or why not (no session bus, no
+    /// media sessions: not a failure of the build; no player running is fine).
+    pub covers: Result<String, String>,
 }
 
 impl Findings {
@@ -57,6 +60,7 @@ impl Findings {
             webview: (webview_name().to_string(), webview()),
             audio_channels: crate::audio::read_once()
                 .map(|sessions| sessions.into_iter().map(|s| s.key).collect()),
+            covers: crate::covers::availability(),
         }
     }
 
@@ -81,6 +85,10 @@ impl Findings {
         lines.push(match &self.audio_channels {
             Ok(keys) => format!("audio channels: {}: {}", keys.len(), keys.join(", ")),
             Err(why) => format!("audio channels: unavailable ({})", one_line(why)),
+        });
+        lines.push(match &self.covers {
+            Ok(found) => piece("song covers", &Check::Ok(found.clone())),
+            Err(why) => format!("song covers: unavailable ({})", one_line(why)),
         });
         if let Ok(ports) = &self.serial {
             let listed: Vec<String> = ports
@@ -256,6 +264,7 @@ mod tests {
             bluetooth: Check::NotBuilt,
             webview: ("WebKitGTK".into(), Check::Ok("2.44.0".into())),
             audio_channels: Err("can't reach the sound server: Connection refused".into()),
+            covers: Err("no D-Bus session bus: DBUS_SESSION_BUS_ADDRESS\nnot set".into()),
         }
     }
 
@@ -279,6 +288,18 @@ mod tests {
             "audio channels: unavailable (can't reach the sound server: Connection refused)\n"
         ));
         assert!(text.contains("serial ports found: none\n"));
+        assert!(text.contains(
+            "song covers: unavailable (no D-Bus session bus: DBUS_SESSION_BUS_ADDRESS not set)\n"
+        ));
+    }
+
+    #[test]
+    fn song_covers_say_what_was_found() {
+        let mut f = findings();
+        f.covers = Ok("MPRIS, 0 player(s) running".into());
+        assert!(f
+            .render()
+            .contains("song covers: ok (MPRIS, 0 player(s) running)\n"));
     }
 
     #[test]
