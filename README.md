@@ -49,6 +49,7 @@ Releases are built automatically:
 |---|---|
 | `fader-console-esp32s3.bin` | Firmware the consoles download |
 | `fader-console-esp32s3-full.bin` | Whole flash image, for a first USB flash at `0x0` |
+| `fader-console-hardware-test-esp32s3-full.bin` | Hardware test for a newly built board (see [firmware/README.md](firmware/README.md#hardware-test-new-boards)) |
 | `FaderConsole-Setup-x64.exe` | Windows installer |
 | `fader-console-x86_64` | Linux binary |
 | `*.sha256` | Checksums |

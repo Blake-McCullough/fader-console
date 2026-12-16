@@ -61,6 +61,17 @@ jobs:
             --build-property "compiler.cpp.extra_flags=-DFW_VERSION=\"${FW_VERSION}\"" \
             --build-path build firmware/FaderConsole
 
+      - name: Compile the hardware test
+        run: |
+          fqbn="${FQBN/PartitionScheme=custom/PartitionScheme=default}"
+          if ! arduino-cli compile --fqbn "$fqbn" --warnings default \
+               --build-path build-test firmware/HardwareTest > test-build.log 2>&1; then
+            cat test-build.log
+            grep -E "error" test-build.log | head -20 | while IFS= read -r l; do echo "::error::$l"; done
+            exit 1
+          fi
+          tail -5 test-build.log
+
       - name: Collect binaries
         run: |
           pip install --quiet esptool
@@ -74,6 +85,13 @@ jobs:
             0x8000 build/FaderConsole.ino.partitions.bin \
             0xe000 build/boot_app0.bin \
             0x10000 build/FaderConsole.ino.bin
+          # hardware test for new boards, flashed the same way
+          esptool --chip esp32s3 merge-bin -o out/fader-console-hardware-test-esp32s3-full.bin \
+            --flash-mode keep --flash-freq keep --flash-size keep \
+            0x0 build-test/HardwareTest.ino.bootloader.bin \
+            0x8000 build-test/HardwareTest.ino.partitions.bin \
+            0xe000 build-test/boot_app0.bin \
+            0x10000 build-test/HardwareTest.ino.bin
           # the version the console reports must be the one being released
           strings out/fader-console-esp32s3.bin | grep -qF "fader-console/${FW_VERSION}"
           ls -l out

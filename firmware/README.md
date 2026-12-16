@@ -44,6 +44,28 @@ After this, updates install themselves over Wi-Fi.
 
 Or skip the IDE: download `fader-console-esp32s3-full.bin` from the latest release and flash it at offset `0x0` with any ESP flashing tool, e.g. `esptool.py write_flash 0x0 fader-console-esp32s3-full.bin`.
 
+## Hardware test (new boards)
+
+`HardwareTest/` is a separate sketch for checking a newly built board. Flash it, work through the checks, then flash `FaderConsole` again.
+
+1. Flash it:
+   - **Arduino IDE:** open `firmware/HardwareTest/HardwareTest.ino`. Use the same libraries and Tools settings as above, except **Partition Scheme: Default 4MB with spiffs** (the test has no partition table of its own).
+   - **Or** flash `fader-console-hardware-test-esp32s3-full.bin` from a release at offset `0x0`.
+2. Open the Serial Monitor at **115200** baud. It prints a `PASS` / `FAIL` line for:
+   - the chip, flash (16 MB) and PSRAM (8 MB);
+   - the I2C pull-ups, the devices found on I2C, and the MCP23017 I/O chip at 0x20.
+3. Check by eye:
+   - each 0.96" screen shows its own colour (1 red, 2 green, 3 blue, 4 yellow), its number and a white edge all round;
+   - the main screen shows RED, GREEN and BLUE bars in those colours, with a white edge all round.
+   
+   If the colours are wrong, type `i` (small screens) or `I` (main screen) to flip the colour inversion, or `c` to swap red and blue on the main screen.
+4. Then it switches to a live view: each small screen shows its fader as a bar, and the main screen shows the encoder, the button-board interrupt line and the four fader readings. Move each fader end to end (about 0 to 4095), and turn and press the encoder.
+5. Motor test, with 12 V connected: type `m` (or click the encoder). Each fader nudges, runs to both ends and stops in the middle. The report says if a motor didn't move, has short travel, or is wired reversed (reversed is fine: the firmware learns it). `1`–`4` tests one fader.
+
+Type `h` for all the commands. Holding the encoder shows the colour pattern again.
+
+The test runs from the ESP32's own USB, so a board with no 5 V regulator fitted can still be checked. The motors need the 12 V supply, and the LED strip needs the board's 5 V regulator.
+
 ## Main screen (3.2" 240×320, ILI9341)
 
 The main screen is a 3.2" SPI module with a 14-pin header (TN or IPS, e.g. LCDWiki MSP3218 / MSP3222). Only the first 8 pins are used; wire them to the main-screen socket S5:
