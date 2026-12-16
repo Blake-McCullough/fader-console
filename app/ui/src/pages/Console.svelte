@@ -45,8 +45,8 @@
     else if (!attachedAt) attachedAt = Date.now();
   });
   const note = $derived.by(() => {
-    if (!snap.attached) return "Connect the console to change these.";
     if (snap.restarting) return "The console is restarting…";
+    if (!snap.attached) return "Connect the console to change these.";
     if (!snap.settings_loaded) {
       if (attachedAt && now - attachedAt > 4000)
         return "The console's firmware is too old for this. Update it from the console's menu (hold the knob → Check for updates).";

@@ -339,6 +339,20 @@ test("console settings wait for the console", async () => {
   expect(screen.getAllByText("Connect the console to change these.")).toHaveLength(2);
 });
 
+test("console settings while the console restarts (the link is let go meanwhile)", async () => {
+  const snap = fakeSnapshot();
+  snap.attached = false;
+  snap.connection = null;
+  snap.restarting = true;
+  snap.status = "The console is restarting…";
+  pretendEngine(snap);
+  render(App);
+  await settle();
+  await openPage("Console");
+  expect(screen.getAllByText("The console is restarting…").length).toBeGreaterThanOrEqual(2);
+  expect(screen.queryByText("Connect the console to change these.")).toBeNull();
+});
+
 test("apps: rename, colour, keep off, add and forget", async () => {
   const engine = pretendEngine(fakeSnapshot(), { add_program: "game.exe" });
   render(App);

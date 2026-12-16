@@ -129,7 +129,8 @@ function linkName(kind: string): string {
 /** The connection chip of the main window. */
 export function connectionChip(snap: Snapshot): ChipState {
   const c = snap.connection;
-  if (c && snap.restarting) return { tone: "warn", text: "The console is restarting…", title: snap.status };
+  // the app lets go of the link when the console restarts, so this shows while it's away too
+  if (snap.restarting) return { tone: "warn", text: "The console is restarting…", title: snap.status };
   if (c && snap.mode === "home")
     return { tone: "home", text: "Console is in smart home mode", title: snap.status };
   if (c) {

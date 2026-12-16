@@ -306,6 +306,101 @@ async fn connect_says_hello_then_sends_everything() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn restart_drops_the_link_and_the_console_gets_everything_again() {
+    let mut h = start(|_, w| w.usb = Some("COM5".into()));
+    let mut con = h.link().await;
+    con.say("HELLO FaderConsole 0.3.0 4");
+    con.say("SET backlight 200");
+    con.say("SETEND");
+    settle().await;
+    con.drain();
+    // the console restarts (e.g. after switching its main screen); on a USB-serial port it may
+    // answer again within the 6 s a silent link is given, so the app lets go at once
+    let t0 = Instant::now();
+    con.say("RESTART");
+    settle().await;
+    assert!(con.closed(), "the link wasn't dropped");
+    assert_eq!(h.status().await, RESTARTING);
+    let state = h.engine.state().await.unwrap();
+    assert_eq!(state["restarting"], true);
+    assert_eq!(state["attached"], false);
+    assert_eq!(h.world(|w| w.usb_searches), 1);
+    // no search while the old firmware may still answer
+    at(t0, 1.9).await;
+    assert_eq!(h.world(|w| w.usb_searches), 1);
+    // then it's found again: HELLO and everything, as for a new connection
+    let mut con = h.link().await;
+    assert!((Instant::now() - t0).as_secs_f64() >= 2.0);
+    settle().await;
+    let lines = con.drain();
+    assert_eq!(lines[0], format!("HELLO FaderConsoleApp {VERSION}"));
+    for want in ["PAGE Main|", "MASTER 50 0", "CH 1 - 80 0 Spotify", "CLR 3"] {
+        assert!(lines.iter().any(|l| l == want), "{want} not in {lines:?}");
+    }
+    assert_eq!(h.status().await, "Connected over USB (COM5)");
+    let state = h.engine.state().await.unwrap();
+    assert_eq!(state["restarting"], false);
+    assert_eq!(state["settings_loaded"], false);
+    con.say("HELLO FaderConsole 0.3.0 4");
+    settle().await;
+    let lines = con.drain();
+    assert!(lines.contains(&"GETSET".to_string()), "{lines:?}");
+    assert_eq!(
+        h.status().await,
+        "Connected over USB (COM5) · firmware 0.3.0"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_console_slow_to_restart_is_searched_for_at_the_usual_pace() {
+    let mut h = start(|c, w| {
+        c.transport = "usb".into();
+        w.usb = Some("COM5".into());
+    });
+    let con = h.link().await;
+    settle().await;
+    let t0 = Instant::now();
+    h.world(|w| w.usb = None); // rebooting: not there yet
+    con.say("RESTART");
+    settle().await;
+    assert_eq!(h.status().await, RESTARTING);
+    at(t0, 2.1).await;
+    assert_eq!(h.world(|w| w.usb_searches), 2);
+    assert_eq!(h.status().await, "No console found over USB");
+    assert_eq!(h.engine.state().await.unwrap()["restarting"], false);
+    // every 3 s after that, not faster
+    at(t0, 4.9).await;
+    assert_eq!(h.world(|w| w.usb_searches), 2);
+    at(t0, 5.2).await;
+    assert_eq!(h.world(|w| w.usb_searches), 3);
+    h.world(|w| w.usb = Some("COM5".into()));
+    let mut con = h.link().await;
+    settle().await;
+    assert_eq!(con.drain()[0], format!("HELLO FaderConsoleApp {VERSION}"));
+    assert_eq!(h.status().await, "Connected over USB (COM5)");
+}
+
+#[tokio::test(start_paused = true)]
+async fn restart_over_bluetooth_drops_the_link_too() {
+    let mut h = start(|c, w| {
+        c.transport = "ble".into();
+        w.ble = Some("AA:BB:CC:DD:EE:FF".into());
+    });
+    let con = h.link().await;
+    settle().await;
+    let t0 = Instant::now();
+    con.say("RESTART");
+    settle().await;
+    assert!(con.closed());
+    assert_eq!(h.status().await, RESTARTING);
+    let mut con = h.link().await;
+    assert!((Instant::now() - t0).as_secs_f64() >= 2.0);
+    settle().await;
+    assert_eq!(con.kind, LinkKind::Ble);
+    assert_eq!(con.drain()[0], format!("HELLO FaderConsoleApp {VERSION}"));
+}
+
+#[tokio::test(start_paused = true)]
 async fn console_lines_reach_the_controller() {
     let mut h = start(|_, w| w.usb = Some("COM5".into()));
     let mut con = h.link().await;

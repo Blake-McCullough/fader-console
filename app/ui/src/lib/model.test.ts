@@ -45,7 +45,11 @@ test("connection chip", () => {
   expect(connectionChip(s)).toMatchObject({ tone: "home", text: "Console is in smart home mode" });
   s.restarting = true;
   expect(connectionChip(s)).toMatchObject({ tone: "warn", text: "The console is restarting…" });
+  // the app lets go of a restarting console until it's back: still "restarting"
   s.connection = null;
+  s.status = "The console is restarting…";
+  expect(connectionChip(s)).toMatchObject({ tone: "warn", text: "The console is restarting…" });
+  s.restarting = false;
   s.status = "Console disconnected, looking again…";
   expect(connectionChip(s)).toMatchObject({ tone: "warn", text: "Looking for the console…" });
   s.status = "Bluetooth unavailable: no adapter";

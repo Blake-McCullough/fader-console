@@ -13,6 +13,10 @@
 //!    on USB every 15 s and switch to it.
 //! 4. Link lost: "Console disconnected, looking again…", search again after 1 s.
 //! 5. Changed connection settings drop the link and search at once.
+//! 6. Unlike the Python app: when the console says `RESTART`, "The console is restarting…" and
+//!    the link is dropped at once; the search starts again after 2 s. A console on a USB-serial
+//!    port that reboots within the 6 s a silent link gets would otherwise keep its link and
+//!    never be sent anything again.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -42,6 +46,9 @@ pub const SILENT_LIMIT: Duration = Duration::from_secs(6);
 pub const RETRY_EVERY: Duration = Duration::from_secs(3);
 /// Pause after a lost link before searching again.
 pub const AFTER_LOST: Duration = Duration::from_secs(1);
+/// Pause after the console said `RESTART` before searching again. The firmware restarts 0.8 s
+/// after saying it; searching sooner could find the old firmware still answering.
+pub const AFTER_RESTART: Duration = Duration::from_secs(2);
 pub const USB_CHECK_WHILE_BLE: Duration = Duration::from_secs(15);
 /// Over Bluetooth, at most one song cover picture this often.
 pub const BLE_ART_GAP: Duration = Duration::from_secs(1);
@@ -587,7 +594,16 @@ impl Engine {
             }
             Event::Line(Some(line)) => {
                 self.last_rx = Instant::now();
+                let was_restarting = self.c.restarting;
                 self.c.handle_line(&line);
+                if self.c.restarting && !was_restarting && self.link.is_some() {
+                    // a console that reboots quickly on a USB-serial port answers pings again
+                    // before the link would time out, so it would never get everything again:
+                    // drop the link now and find the console again once it's back
+                    log::info!("the console is restarting: dropping the link");
+                    self.end_session(AFTER_RESTART);
+                    self.set_status(RESTARTING);
+                }
             }
             Event::Line(None) => {
                 log::info!("{} closed", self.link_description());
@@ -729,6 +745,8 @@ impl Engine {
         }
         match found {
             Found::Nothing(status) => {
+                // a console that said RESTART and isn't back yet is just not found
+                self.c.restarting = false;
                 self.set_status(&status);
                 self.retry_at = Some(Instant::now() + RETRY_EVERY);
             }
