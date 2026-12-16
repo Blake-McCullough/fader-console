@@ -95,7 +95,9 @@ fn isolated(dir: &Path, instance: &str) -> Command {
         .env("APPDATA", dir)
         .env("FADER_CONSOLE_INSTANCE", instance)
         .env_remove("FADER_CONSOLE_FAKE_AUDIO")
-        .env_remove("FADER_CONSOLE_RESTARTED");
+        .env_remove("FADER_CONSOLE_RESTARTED")
+        // never GitHub: nothing answers here
+        .env("FADER_CONSOLE_UPDATE_API", "http://127.0.0.1:9/latest");
     cmd
 }
 
@@ -289,5 +291,67 @@ fn headless_app_talks_to_a_console_on_a_serial_port() {
     assert!(
         log.contains("< FADER 2 55"),
         "verbose logs every message: {log}"
+    );
+}
+
+/// The running app asks `FADER_CONSOLE_UPDATE_API` (not GitHub) for the latest release, 10 s
+/// after it starts, the way the Python app does.
+#[test]
+fn update_check_asks_the_address_in_the_environment_10_s_after_start() {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let api = format!(
+        "http://{}/repos/x/releases/latest",
+        listener.local_addr().unwrap()
+    );
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut head = Vec::new();
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                head.push(line.trim_end().to_string());
+            }
+            // no release yet
+            let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+            let _ = tx.send((Instant::now(), head));
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let name = instance_name();
+    let started = Instant::now();
+    let mut app = isolated(dir.path(), &name)
+        .args(["--no-tray", "--usb", "NO-SUCH-PORT"])
+        .env("FADER_CONSOLE_UPDATE_API", &api)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let got = rx.recv_timeout(Duration::from_secs(30));
+    let quit = isolated(dir.path(), &name).arg("--quit").output().unwrap();
+    assert_eq!(quit.status.code(), Some(0));
+    assert!(wait(&mut app, 10).is_some_and(|s| s.success()));
+    let (when, head) = got.expect("the app asked for the latest release");
+    assert_eq!(head[0], "GET /repos/x/releases/latest HTTP/1.1");
+    let header = |name: &str| {
+        head.iter()
+            .find_map(|l| {
+                l.split_once(':')
+                    .filter(|(k, _)| k.eq_ignore_ascii_case(name))
+                    .map(|(_, v)| v.trim().to_string())
+            })
+            .unwrap_or_default()
+    };
+    assert_eq!(header("user-agent"), format!("fader-console/{VERSION}"));
+    assert_eq!(header("accept"), "application/vnd.github+json");
+    let after = when.duration_since(started);
+    assert!(
+        after >= Duration::from_millis(9500) && after < Duration::from_secs(25),
+        "{after:?}"
     );
 }

@@ -2,6 +2,7 @@
 
 pub mod app;
 pub mod audio;
+pub mod autostart;
 pub mod cli;
 pub mod config;
 pub mod controller;
@@ -19,6 +20,7 @@ pub mod protocol;
 pub mod py;
 pub mod transport;
 pub mod tray;
+pub mod updater;
 pub mod version;
 #[cfg(windows)]
 mod win_console;
@@ -29,6 +31,9 @@ use cli::{Action, Args};
 
 /// The whole program: reads the command line and does what it asks.
 pub fn main() -> ExitCode {
+    // Started by the Python app's updater (its last release installing this one): its unpacked
+    // libraries are still in LD_LIBRARY_PATH. Start again without them.
+    updater::leave_pyinstaller_env();
     // The AppImage starts the app inside its own (read-only) folder; go back to the folder it
     // was started from, so relative paths (`--diagnose diag.txt`) mean what they say.
     #[cfg(target_os = "linux")]

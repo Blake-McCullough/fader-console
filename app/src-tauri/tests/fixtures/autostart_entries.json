@@ -1,0 +1,42 @@
+[
+  {
+    "exe": "/home/sam/Applications/fader-console-x86_64",
+    "desktop": "[Desktop Entry]\nType=Application\nName=Fader Console\nExec=/home/sam/Applications/fader-console-x86_64 --background\nX-GNOME-Autostart-enabled=true\nNoDisplay=true\n",
+    "windows_run": "/home/sam/Applications/fader-console-x86_64 --background"
+  },
+  {
+    "exe": "/home/sam/My Apps/fader-console-x86_64",
+    "desktop": "[Desktop Entry]\nType=Application\nName=Fader Console\nExec='/home/sam/My Apps/fader-console-x86_64' --background\nX-GNOME-Autostart-enabled=true\nNoDisplay=true\n",
+    "windows_run": "\"/home/sam/My Apps/fader-console-x86_64\" --background"
+  },
+  {
+    "exe": "/opt/it's here/fader console",
+    "desktop": "[Desktop Entry]\nType=Application\nName=Fader Console\nExec='/opt/it'\"'\"'s here/fader console' --background\nX-GNOME-Autostart-enabled=true\nNoDisplay=true\n",
+    "windows_run": "\"/opt/it's here/fader console\" --background"
+  },
+  {
+    "exe": "/usr/bin/fader-console",
+    "desktop": "[Desktop Entry]\nType=Application\nName=Fader Console\nExec=/usr/bin/fader-console --background\nX-GNOME-Autostart-enabled=true\nNoDisplay=true\n",
+    "windows_run": "/usr/bin/fader-console --background"
+  },
+  {
+    "exe": "/home/sam/apps/fader-console@2+x,y=z%:.AppImage",
+    "desktop": "[Desktop Entry]\nType=Application\nName=Fader Console\nExec=/home/sam/apps/fader-console@2+x,y=z%:.AppImage --background\nX-GNOME-Autostart-enabled=true\nNoDisplay=true\n",
+    "windows_run": "/home/sam/apps/fader-console@2+x,y=z%:.AppImage --background"
+  },
+  {
+    "exe": "C:\\Users\\Sam\\AppData\\Local\\Programs\\Fader Console\\FaderConsole.exe",
+    "desktop": "[Desktop Entry]\nType=Application\nName=Fader Console\nExec='C:\\Users\\Sam\\AppData\\Local\\Programs\\Fader Console\\FaderConsole.exe' --background\nX-GNOME-Autostart-enabled=true\nNoDisplay=true\n",
+    "windows_run": "\"C:\\Users\\Sam\\AppData\\Local\\Programs\\Fader Console\\FaderConsole.exe\" --background"
+  },
+  {
+    "exe": "C:\\Programs\\FaderConsole\\FaderConsole.exe",
+    "desktop": "[Desktop Entry]\nType=Application\nName=Fader Console\nExec='C:\\Programs\\FaderConsole\\FaderConsole.exe' --background\nX-GNOME-Autostart-enabled=true\nNoDisplay=true\n",
+    "windows_run": "C:\\Programs\\FaderConsole\\FaderConsole.exe --background"
+  },
+  {
+    "exe": "C:\\Users\\Sam O\"Neil\\Fader Console\\FaderConsole.exe",
+    "desktop": "[Desktop Entry]\nType=Application\nName=Fader Console\nExec='C:\\Users\\Sam O\"Neil\\Fader Console\\FaderConsole.exe' --background\nX-GNOME-Autostart-enabled=true\nNoDisplay=true\n",
+    "windows_run": "\"C:\\Users\\Sam O\\\"Neil\\Fader Console\\FaderConsole.exe\" --background"
+  }
+]

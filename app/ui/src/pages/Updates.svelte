@@ -5,25 +5,32 @@
 
   let { snap, version }: { snap: Snapshot; version: string } = $props();
   let checked = $state(false);
+  let checking = $state(false);
   let error = $state("");
   const u = $derived(snap.update);
 
+  // like the Python app: any check that found the latest release (also the automatic ones)
+  // says so; version is set once a check has seen a release
   const stateText = $derived.by(() => {
     if (error) return error;
     if (u.message) return u.message;
-    if (u.busy) return "Checking…";
+    if (u.busy || checking) return "Checking…";
     if (u.available && u.version) return `Version ${u.version} is out.`;
-    if (checked) return "You have the latest version.";
+    if (checked || u.version) return "You have the latest version.";
     return "";
   });
 
+  // answered once the check is done
   async function check() {
     checked = true;
+    checking = true;
     error = "";
     try {
       await api.checkUpdates();
     } catch (e) {
       error = String(e);
+    } finally {
+      checking = false;
     }
   }
 
@@ -53,7 +60,7 @@
       Check for updates automatically
     </label>
     <div class="buttons">
-      <button type="button" class="raised" disabled={u.busy} onclick={check}>Check now</button>
+      <button type="button" class="raised" disabled={u.busy || checking} onclick={check}>Check now</button>
       {#if u.available && u.version}
         <button type="button" class="raised primary" disabled={u.busy} onclick={install}>
           {u.can_install ? `Update to ${u.version}` : "Open the release page"}

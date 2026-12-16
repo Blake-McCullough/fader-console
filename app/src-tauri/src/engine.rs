@@ -27,12 +27,14 @@ use tokio::time::Instant;
 
 use crate::audio::thread::AudioThread;
 use crate::audio::{AudioBackend, AudioError, Session};
+use crate::autostart::Autostart;
 use crate::config::{self, Config, Group, KnownApp, Page, Slot, NUM_FADERS};
 use crate::controller::{Connection, Controller, IconRequest, Snapshot};
 use crate::icons::{IconInfo, MemoryIconStore};
 use crate::protocol::{self, SettingValue};
 use crate::py;
 use crate::transport::{BleOutcome, Connector, Link, LinkKind};
+use crate::updater::{self, After, UpdateBackend, UpdateError, UpdateInfo};
 
 pub const PING_EVERY: Duration = Duration::from_secs(2);
 /// No line from the console for longer than this: the link is dropped.
@@ -123,6 +125,10 @@ pub struct Options {
     pub version: String,
     /// Song cover changes (None: no covers).
     pub covers: Option<crate::covers::CoverReceiver>,
+    /// Checks for and installs updates (None: never checks).
+    pub updates: Option<Arc<dyn UpdateBackend>>,
+    /// The start-at-log-in entry (None: can't be changed here).
+    pub autostart: Option<Autostart>,
 }
 
 // ---------------------------------------------------------------- commands
@@ -226,7 +232,9 @@ pub enum Command {
     SetAutostart {
         on: bool,
     },
+    /// Answers once the check is done (the result is in the snapshot's `update`).
     CheckUpdates,
+    /// Downloads and installs the update, or opens the release page for a build that can't.
     InstallUpdate,
     Quit,
 }
@@ -346,6 +354,47 @@ enum Event {
     Covers(Option<crate::covers::CoverUpdates>),
     /// A song cover waiting for its turn (Bluetooth) may go now.
     ArtDue,
+    /// Time for the regular check for updates.
+    UpdateCheckDue,
+    Update(UpdateNews),
+}
+
+/// What the update tasks tell the engine.
+enum UpdateNews {
+    Checked(Result<Option<UpdateInfo>, UpdateError>),
+    Progress(String),
+    Installed(Result<After, UpdateError>),
+}
+
+/// The updater's state, as the Python app's `Updater` keeps it.
+struct Updates {
+    backend: Option<Arc<dyn UpdateBackend>>,
+    info: Option<UpdateInfo>,
+    /// Shown while busy, or the last error.
+    state: String,
+    busy: bool,
+    /// Busy checking (not installing).
+    checking: bool,
+    /// The last version logged as available.
+    announced: String,
+    next_check: Option<Instant>,
+    /// Asked to check: answered when the check is done.
+    waiting: Vec<oneshot::Sender<Reply>>,
+    tx: mpsc::UnboundedSender<UpdateNews>,
+    rx: mpsc::UnboundedReceiver<UpdateNews>,
+}
+
+impl Updates {
+    fn view(&self) -> crate::controller::UpdateState {
+        let newer = self.info.as_ref().is_some_and(|i| i.newer);
+        crate::controller::UpdateState {
+            available: newer,
+            version: self.info.as_ref().map(|i| i.version.clone()),
+            busy: self.busy,
+            message: self.state.clone(),
+            can_install: self.backend.as_ref().is_some_and(|b| b.can_install()),
+        }
+    }
 }
 
 struct Engine {
@@ -359,6 +408,10 @@ struct Engine {
     /// The controller's clock counts from here.
     started: Instant,
     covers: Option<crate::covers::CoverReceiver>,
+    updates: Updates,
+    autostart: Option<Autostart>,
+    /// Whether the start-at-log-in entry is there (read at start and when the window opens).
+    autostart_on: Option<bool>,
 
     status: String,
     link: Option<Link>,
@@ -412,6 +465,8 @@ impl Engine {
             IconWorker::Inline(lookup) => (None, Some(lookup)),
         };
         let now = Instant::now();
+        let (update_tx, update_rx) = mpsc::unbounded_channel();
+        let autostart_on = opts.autostart.as_ref().map(Autostart::enabled);
         Engine {
             c,
             audio_read,
@@ -422,6 +477,23 @@ impl Engine {
             commands,
             started,
             covers: opts.covers,
+            updates: Updates {
+                next_check: opts
+                    .updates
+                    .as_ref()
+                    .map(|_| now + updater::FIRST_CHECK_AFTER),
+                backend: opts.updates,
+                info: None,
+                state: String::new(),
+                busy: false,
+                checking: false,
+                announced: String::new(),
+                waiting: Vec::new(),
+                tx: update_tx,
+                rx: update_rx,
+            },
+            autostart: opts.autostart,
+            autostart_on,
             status: LOOKING.into(),
             link: None,
             last_rx: now,
@@ -479,6 +551,8 @@ impl Engine {
             _ = sleep_opt(publish_at) => Event::PublishDue,
             r = recv_covers(&mut self.covers) => Event::Covers(r),
             _ = sleep_opt(art_at) => Event::ArtDue,
+            _ = sleep_opt(self.updates.next_check) => Event::UpdateCheckDue,
+            Some(news) = self.updates.rx.recv() => Event::Update(news),
         }
     }
 
@@ -486,6 +560,13 @@ impl Engine {
         let publish = matches!(event, Event::PublishDue);
         match event {
             Event::Command(None) => self.stop(),
+            Event::Command(Some(Request {
+                cmd: Command::CheckUpdates,
+                reply,
+            })) => {
+                log::debug!("command CheckUpdates");
+                self.check_updates(reply);
+            }
             Event::Command(Some(req)) => {
                 let reply = self.command(req.cmd);
                 if let Some(tx) = req.reply {
@@ -522,6 +603,13 @@ impl Engine {
             Event::Covers(Some(updates)) => self.c.set_covers(updates),
             Event::Covers(None) => self.covers = None,
             Event::ArtDue => self.c.sync(),
+            Event::UpdateCheckDue => {
+                self.updates.next_check = Some(Instant::now() + updater::CHECK_EVERY);
+                if self.c.config.check_updates {
+                    self.check_updates(None);
+                }
+            }
+            Event::Update(news) => self.update_news(news),
         }
         if self.stopping {
             return;
@@ -765,7 +853,156 @@ impl Engine {
             firmware: self.c.console_version.clone(),
         });
         snap.audio_backend = self.audio_name.clone();
+        snap.update = self.updates.view();
+        snap.autostart = self.autostart_on;
         snap
+    }
+
+    // ------------------------------------------------------------ updates
+
+    /// Looks for a new release in the background (unless already busy). `reply` is answered
+    /// when it's done.
+    fn check_updates(&mut self, reply: Option<oneshot::Sender<Reply>>) {
+        let Some(backend) = self.updates.backend.clone() else {
+            if let Some(tx) = reply {
+                let _ = tx.send(Err("Updates aren't available here.".into()));
+            }
+            return;
+        };
+        if self.updates.checking {
+            self.updates.waiting.extend(reply);
+            return;
+        }
+        if self.updates.busy {
+            // installing: no check now
+            if let Some(tx) = reply {
+                let _ = tx.send(Ok(Value::Null));
+            }
+            return;
+        }
+        self.updates.waiting.extend(reply);
+        self.updates.busy = true;
+        self.updates.checking = true;
+        let tx = self.updates.tx.clone();
+        tokio::spawn(async move {
+            let result = backend.check().await;
+            let _ = tx.send(UpdateNews::Checked(result));
+        });
+    }
+
+    /// Downloads and installs the available update; a build that can't install updates opens
+    /// the release page instead.
+    fn install_update(&mut self) -> Reply {
+        let Some(backend) = self.updates.backend.clone() else {
+            return Err("Updates aren't available here.".into());
+        };
+        let Some(info) = self.updates.info.clone().filter(|i| i.newer) else {
+            return Ok(Value::Null);
+        };
+        if !backend.can_install() {
+            let url = if info.page_url.is_empty() {
+                updater::RELEASES_PAGE
+            } else {
+                &info.page_url
+            };
+            log::info!("opening the release page {url}");
+            return backend.open_page(url).map(|()| Value::Null);
+        }
+        if self.updates.busy {
+            return Ok(Value::Null);
+        }
+        self.updates.busy = true;
+        self.updates.state = "Downloading update…".into();
+        log::info!("downloading version {}", info.version);
+        let tx = self.updates.tx.clone();
+        tokio::spawn(async move {
+            let shown = Arc::new(std::sync::Mutex::new(-1i64));
+            let progress_tx = tx.clone();
+            let progress = Box::new(move |f: f64| {
+                let percent = (f * 100.0) as i64;
+                let mut last = shown.lock().unwrap();
+                if *last != percent {
+                    *last = percent;
+                    let text = format!("Downloading update… {percent}%");
+                    let _ = progress_tx.send(UpdateNews::Progress(text));
+                }
+            });
+            let result = backend.install(info, progress).await;
+            let _ = tx.send(UpdateNews::Installed(result));
+        });
+        Ok(Value::Null)
+    }
+
+    fn update_news(&mut self, news: UpdateNews) {
+        let u = &mut self.updates;
+        match news {
+            UpdateNews::Checked(result) => {
+                u.busy = false;
+                u.checking = false;
+                match result {
+                    Ok(info) => {
+                        u.state.clear();
+                        if let Some(i) = info.as_ref().filter(|i| i.newer) {
+                            if u.announced != i.version {
+                                u.announced = i.version.clone();
+                                log::info!("update available: {} ({})", i.version, i.page_url);
+                            }
+                        }
+                        u.info = info;
+                    }
+                    Err(e) => {
+                        log::info!("{e}");
+                        u.state = e.0;
+                    }
+                }
+                for tx in u.waiting.drain(..) {
+                    let _ = tx.send(Ok(Value::Null));
+                }
+            }
+            UpdateNews::Progress(text) => {
+                if u.busy {
+                    u.state = text;
+                }
+            }
+            UpdateNews::Installed(result) => {
+                u.busy = false;
+                match result {
+                    Ok(after) => {
+                        u.state.clear();
+                        if let After::Restart(exe) = after {
+                            log::info!("update installed: starting {} again", exe.display());
+                            updater::restart_after_quit(exe);
+                        } else {
+                            log::info!("the installer takes over: quitting");
+                        }
+                        self.stop();
+                        self.events.quit();
+                    }
+                    Err(e) => {
+                        log::warn!("{e}");
+                        u.state = e.0;
+                    }
+                }
+            }
+        }
+    }
+
+    fn set_autostart(&mut self, on: bool) -> Reply {
+        let Some(a) = &self.autostart else {
+            return Err("Start at log-in can't be changed here.".into());
+        };
+        let result = a.set_enabled(on);
+        self.autostart_on = Some(a.enabled());
+        match result {
+            Ok(()) => {
+                log::info!("start at log-in {}", on_off(on));
+                Ok(Value::Null)
+            }
+            Err(e) => {
+                log::warn!("can't change start at log-in: {e}");
+                Err(e)
+            }
+        }
     }
 
     fn publish(&mut self) {
@@ -836,6 +1073,10 @@ impl Engine {
                 Ok(Value::Null)
             }
             Command::WindowShown { shown } => {
+                if shown {
+                    // the entry may have changed outside the app (the installer, the Python app)
+                    self.autostart_on = self.autostart.as_ref().map(Autostart::enabled);
+                }
                 self.window_shown = shown;
                 self.update_preview();
                 Ok(Value::Null)
@@ -856,18 +1097,9 @@ impl Engine {
                 self.reconnect();
                 Ok(Value::Null)
             }
-            Command::SetAutostart { on } => {
-                log::info!("start at log-in {}: not in this build yet", on_off(on));
-                Err("Start at log-in isn't in this build yet.".into())
-            }
-            Command::CheckUpdates => {
-                log::info!("checking for updates: not in this build yet");
-                Ok(Value::Null)
-            }
-            Command::InstallUpdate => {
-                log::info!("installing updates: not in this build yet");
-                Err("Updating isn't in this build yet.".into())
-            }
+            Command::SetAutostart { on } => self.set_autostart(on),
+            Command::CheckUpdates => unreachable!("answered in handle()"),
+            Command::InstallUpdate => self.install_update(),
             Command::Quit => {
                 log::info!("quitting");
                 self.stop();

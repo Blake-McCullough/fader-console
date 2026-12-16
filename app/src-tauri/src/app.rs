@@ -149,6 +149,8 @@ fn options(cfg: Config, events: Arc<dyn Events>) -> Options {
         media: Some(crate::media::keys()),
         version: version::VERSION.into(),
         covers: Some(crate::covers::start()),
+        updates: Some(Arc::new(crate::updater::GitHub::system())),
+        autostart: crate::autostart::Autostart::system(),
     }
 }
 
@@ -200,10 +202,21 @@ pub fn run(args: &Args) -> ExitCode {
         if let Some(why) = crate::gui::unavailable() {
             log::warn!("no window or tray available ({why}), running in the background only");
         } else {
-            return crate::gui::run(rt, cfg, lock, args.background, options);
+            let code = crate::gui::run(rt, cfg, lock, args.background, options);
+            restart_if_updated();
+            return code;
         }
     }
-    run_headless(rt, cfg, lock)
+    let code = run_headless(rt, cfg, lock);
+    restart_if_updated();
+    code
+}
+
+/// An update was installed: starts the new version (this copy has let go of everything).
+fn restart_if_updated() {
+    if let Some(exe) = crate::updater::take_restart() {
+        crate::updater::restart(&exe);
+    }
 }
 
 /// The engine with no window or tray: until `--quit`, Ctrl+C or the engine stops.

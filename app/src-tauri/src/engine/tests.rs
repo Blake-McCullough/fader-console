@@ -166,6 +166,15 @@ fn start(setup: impl FnOnce(&mut Config, &mut World)) -> H {
 }
 
 fn start_with_icons(lookup: IconLookup, setup: impl FnOnce(&mut Config, &mut World)) -> H {
+    start_full(lookup, None, None, setup)
+}
+
+fn start_full(
+    lookup: IconLookup,
+    updates: Option<Arc<dyn UpdateBackend>>,
+    autostart: Option<Autostart>,
+    setup: impl FnOnce(&mut Config, &mut World),
+) -> H {
     let dir = tempfile::tempdir().unwrap();
     let mut config = Config::load_from(&dir.path().join("config.json"));
     let mut world = World::default();
@@ -192,6 +201,8 @@ fn start_with_icons(lookup: IconLookup, setup: impl FnOnce(&mut Config, &mut Wor
         media: None,
         version: VERSION.into(),
         covers: Some(covers_rx),
+        updates,
+        autostart,
     });
     H {
         engine,
@@ -1268,4 +1279,416 @@ async fn over_bluetooth_one_cover_a_second_and_the_last_one_goes() {
     assert_eq!(pictures(&ble.drain(), &all), [(1, d.id.clone())]); // C never went
     at(t0, 5.0).await;
     assert!(pictures(&ble.drain(), &all).is_empty());
+}
+
+// ---------------------------------------------------------------- updates
+
+/// What the fake updater's install does next.
+enum Step {
+    Progress(f64),
+    Done(Result<After, UpdateError>),
+}
+
+#[derive(Default)]
+struct FakeUpdates {
+    checks: std::sync::atomic::AtomicUsize,
+    answer: Mutex<Option<UpdateInfo>>,
+    can_install: bool,
+    opened: Mutex<Vec<String>>,
+    steps: Mutex<Option<mpsc::UnboundedReceiver<Step>>>,
+}
+
+impl UpdateBackend for FakeUpdates {
+    fn check(&self) -> BoxFuture<'static, Result<Option<UpdateInfo>, UpdateError>> {
+        self.checks.fetch_add(1, Ordering::SeqCst);
+        let answer = self.answer.lock().unwrap().clone();
+        Box::pin(async move { Ok(answer) })
+    }
+
+    fn install(
+        &self,
+        _info: UpdateInfo,
+        progress: Box<dyn Fn(f64) + Send + Sync>,
+    ) -> BoxFuture<'static, Result<After, UpdateError>> {
+        let steps = self.steps.lock().unwrap().take();
+        Box::pin(async move {
+            let mut steps = steps.expect("one install at a time");
+            loop {
+                match steps.recv().await {
+                    Some(Step::Progress(f)) => progress(f),
+                    Some(Step::Done(result)) => return result,
+                    None => return Err(UpdateError("stopped".into())),
+                }
+            }
+        })
+    }
+
+    fn can_install(&self) -> bool {
+        self.can_install
+    }
+
+    fn open_page(&self, url: &str) -> Result<(), String> {
+        self.opened.lock().unwrap().push(url.into());
+        Ok(())
+    }
+}
+
+fn release(version: &str, page: &str) -> UpdateInfo {
+    UpdateInfo {
+        version: version.into(),
+        page_url: page.into(),
+        download_url: "https://example.invalid/x".into(),
+        sha256: String::new(),
+        newer: true,
+    }
+}
+
+fn start_updates(fake: &Arc<FakeUpdates>, setup: impl FnOnce(&mut Config, &mut World)) -> H {
+    let backend: Arc<dyn UpdateBackend> = fake.clone();
+    start_full(Arc::new(|_| None), Some(backend), None, setup)
+}
+
+async fn update_view(h: &H) -> Value {
+    h.engine.state().await.unwrap()["update"].clone()
+}
+
+/// The update and start-at-log-in tests that set what the app starts after quitting.
+static RESTART_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[tokio::test(start_paused = true)]
+async fn updates_are_checked_10_s_after_start_then_every_6_hours() {
+    let fake = Arc::new(FakeUpdates::default());
+    let t0 = Instant::now();
+    // few audio reads: 18 h of virtual time go by
+    let h = start_updates(&fake, |c, _| c.poll_interval = 600.0);
+    let checks = || fake.checks.load(Ordering::SeqCst);
+    at(t0, 9.9).await;
+    assert_eq!(checks(), 0);
+    at(t0, 10.1).await;
+    assert_eq!(checks(), 1);
+    let hours = |n: f64| 10.0 + n * 3600.0;
+    at(t0, hours(6.0) - 1.0).await;
+    assert_eq!(checks(), 1);
+    at(t0, hours(6.0) + 0.1).await;
+    assert_eq!(checks(), 2);
+    // "Check for updates automatically" off: the 6-hourly check is skipped
+    h.call(Command::SetConfig {
+        key: "check_updates".into(),
+        value: json!(false),
+    })
+    .await
+    .unwrap();
+    at(t0, hours(12.0) + 0.1).await;
+    assert_eq!(checks(), 2);
+    // "Check now" still checks, and answers when it's done
+    h.call(Command::CheckUpdates).await.unwrap();
+    assert_eq!(checks(), 3);
+    h.call(Command::SetConfig {
+        key: "check_updates".into(),
+        value: json!(true),
+    })
+    .await
+    .unwrap();
+    at(t0, hours(18.0) + 0.1).await;
+    assert_eq!(checks(), 4);
+}
+
+#[tokio::test(start_paused = true)]
+async fn update_progress_reaches_the_snapshot_and_the_tray() {
+    let _one = RESTART_TESTS.lock().await;
+    let fake = Arc::new(FakeUpdates {
+        can_install: true,
+        ..FakeUpdates::default()
+    });
+    *fake.answer.lock().unwrap() = Some(release("0.5.0", "https://example.invalid/r"));
+    let h = start_updates(&fake, |_, _| {});
+    use crate::tray::UpdateEntry;
+    let tray = |u: &Value| {
+        let mut snap = Controller::new(
+            Box::new(FakeAudio::new([])),
+            Config::default(),
+            Box::new(MemoryIconStore::new()),
+        )
+        .snapshot();
+        snap.update = crate::controller::UpdateState {
+            available: u["available"].as_bool().unwrap(),
+            version: u["version"].as_str().map(String::from),
+            busy: u["busy"].as_bool().unwrap(),
+            message: u["message"].as_str().unwrap().into(),
+            can_install: u["can_install"].as_bool().unwrap(),
+        };
+        crate::tray::TrayState::from_snapshot(&snap).update
+    };
+
+    assert_eq!(
+        update_view(&h).await,
+        json!({"available": false, "version": null, "busy": false, "message": "", "can_install": true})
+    );
+    h.call(Command::CheckUpdates).await.unwrap();
+    let u = update_view(&h).await;
+    assert_eq!(
+        u,
+        json!({"available": true, "version": "0.5.0", "busy": false, "message": "", "can_install": true})
+    );
+    assert_eq!(tray(&u), UpdateEntry::Offer("0.5.0".into()));
+
+    // a download that goes wrong
+    let (steps, rx) = mpsc::unbounded_channel();
+    *fake.steps.lock().unwrap() = Some(rx);
+    h.call(Command::InstallUpdate).await.unwrap();
+    let u = update_view(&h).await;
+    assert_eq!(
+        (u["busy"].clone(), u["message"].clone()),
+        (json!(true), json!("Downloading update…"))
+    );
+    steps.send(Step::Progress(0.0)).unwrap();
+    steps.send(Step::Progress(0.42)).unwrap();
+    // long enough for the windows to get it (at most 10 snapshots a second)
+    tokio::time::sleep(PUBLISH_EVERY * 2).await;
+    let u = update_view(&h).await;
+    assert_eq!(u["message"], "Downloading update… 42%");
+    assert_eq!(
+        tray(&u),
+        UpdateEntry::Busy("Downloading update… 42%".into())
+    );
+    // a second install while busy does nothing; nor does a check
+    h.call(Command::InstallUpdate).await.unwrap();
+    h.call(Command::CheckUpdates).await.unwrap();
+    assert_eq!(fake.checks.load(Ordering::SeqCst), 1);
+    steps
+        .send(Step::Done(Err(UpdateError(
+            updater::CHECKSUM_MISMATCH.into(),
+        ))))
+        .unwrap();
+    settle().await;
+    let u = update_view(&h).await;
+    assert_eq!(
+        u,
+        json!({"available": true, "version": "0.5.0", "busy": false,
+               "message": "The download didn't match the published checksum. Nothing was installed.",
+               "can_install": true})
+    );
+    // the error shows on the Updates page; the tray offers the update again
+    assert_eq!(tray(&u), UpdateEntry::Offer("0.5.0".into()));
+    assert!(!h.events.quit.load(Ordering::SeqCst));
+    // the published snapshots carried the progress too
+    let published: Vec<String> = h
+        .events
+        .states
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, s)| s["update"]["message"].as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        published.contains(&"Downloading update… 42%".to_string()),
+        "{published:?}"
+    );
+
+    // one that works: the app quits and starts the new build
+    let (steps, rx) = mpsc::unbounded_channel();
+    *fake.steps.lock().unwrap() = Some(rx);
+    h.call(Command::InstallUpdate).await.unwrap();
+    steps.send(Step::Progress(1.0)).unwrap();
+    let exe = std::path::PathBuf::from("/opt/fader-console-x86_64");
+    steps
+        .send(Step::Done(Ok(After::Restart(exe.clone()))))
+        .unwrap();
+    let _ = tokio::time::timeout(Duration::from_secs(10), h.task).await;
+    assert!(h.events.quit.load(Ordering::SeqCst));
+    assert_eq!(updater::take_restart(), Some(exe));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_windows_installer_takes_over_without_a_restart() {
+    let _one = RESTART_TESTS.lock().await;
+    let fake = Arc::new(FakeUpdates {
+        can_install: true,
+        ..FakeUpdates::default()
+    });
+    *fake.answer.lock().unwrap() = Some(release("0.5.0", ""));
+    let h = start_updates(&fake, |_, _| {});
+    h.call(Command::CheckUpdates).await.unwrap();
+    let (steps, rx) = mpsc::unbounded_channel();
+    *fake.steps.lock().unwrap() = Some(rx);
+    h.call(Command::InstallUpdate).await.unwrap();
+    steps.send(Step::Done(Ok(After::Quit))).unwrap();
+    let _ = tokio::time::timeout(Duration::from_secs(10), h.task).await;
+    assert!(h.events.quit.load(Ordering::SeqCst));
+    assert_eq!(updater::take_restart(), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_build_that_cant_update_itself_opens_the_release_page() {
+    let fake = Arc::new(FakeUpdates::default());
+    let h = start_updates(&fake, |_, _| {});
+    // nothing known yet: nothing to open
+    h.call(Command::InstallUpdate).await.unwrap();
+    assert!(fake.opened.lock().unwrap().is_empty());
+    *fake.answer.lock().unwrap() =
+        Some(release("0.5.0", "https://github.com/x/releases/tag/v0.5.0"));
+    h.call(Command::CheckUpdates).await.unwrap();
+    let u = update_view(&h).await;
+    assert_eq!(
+        (u["available"].clone(), u["can_install"].clone()),
+        (json!(true), json!(false))
+    );
+    h.call(Command::InstallUpdate).await.unwrap();
+    assert_eq!(
+        *fake.opened.lock().unwrap(),
+        ["https://github.com/x/releases/tag/v0.5.0"]
+    );
+    assert_eq!(update_view(&h).await["busy"], json!(false));
+    // a release without a page address: the releases page
+    *fake.answer.lock().unwrap() = Some(release("0.5.1", ""));
+    h.call(Command::CheckUpdates).await.unwrap();
+    h.call(Command::InstallUpdate).await.unwrap();
+    assert_eq!(
+        fake.opened.lock().unwrap()[1],
+        "https://github.com/Blake-McCullough/fader-console/releases/latest"
+    );
+}
+
+#[tokio::test]
+async fn the_real_updater_opens_the_release_page_it_was_given() {
+    use crate::updater::tests::{release_json, Server};
+    let server = Server::start(64 * 1024, Duration::ZERO);
+    let release = release_json(
+        updater::asset_name().unwrap_or("x"),
+        "http://127.0.0.1:9/never",
+        "",
+        "v99.0.0",
+    );
+    server.put("/latest", 200, release.to_string().as_bytes());
+    let opened: Arc<Mutex<Vec<String>>> = Arc::default();
+    let seen = opened.clone();
+    let tmp = tempfile::tempdir().unwrap();
+    let backend: Arc<dyn UpdateBackend> = Arc::new(updater::GitHub {
+        api: format!("{}/latest", server.base),
+        current: VERSION.into(),
+        can_install: false,
+        cache: tmp.path().join("update"),
+        target: None,
+        opener: Arc::new(move |url: &str| {
+            seen.lock().unwrap().push(url.into());
+            Ok(())
+        }),
+    });
+    let h = start_full(Arc::new(|_| None), Some(backend), None, |_, _| {});
+    h.call(Command::CheckUpdates).await.unwrap();
+    assert_eq!(*server.asked.lock().unwrap(), ["/latest"]);
+    let u = update_view(&h).await;
+    assert_eq!(u["version"], "99.0.0");
+    h.call(Command::InstallUpdate).await.unwrap();
+    assert_eq!(*opened.lock().unwrap(), ["https://example.invalid/r"]);
+    // nothing was downloaded
+    assert_eq!(server.asked.lock().unwrap().len(), 1);
+    assert!(!tmp.path().join("update").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_real_update_downloads_with_progress_and_swaps_in_place() {
+    use crate::updater::tests::{release_json, sha256_hex, Server};
+    let _one = RESTART_TESTS.lock().await;
+    // the new build: says its version; padded so the download takes a few steps
+    let mut build = b"#!/bin/sh\necho 0.5.0\nexit 0\n".to_vec();
+    build.extend(std::iter::repeat_n(b'#', 120_000));
+    let server = Server::start(8192, Duration::from_millis(25));
+    server.put("/asset", 200, &build);
+    let release = release_json(
+        updater::LINUX_ASSET,
+        &format!("{}/asset", server.base),
+        &format!("sha256:{}", sha256_hex(&build)),
+        "v0.5.0",
+    );
+    server.put("/latest", 200, release.to_string().as_bytes());
+    let tmp = tempfile::tempdir().unwrap();
+    let target = tmp.path().join("Apps").join("fader-console-x86_64");
+    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+    std::fs::write(&target, b"old build").unwrap();
+    let backend: Arc<dyn UpdateBackend> = Arc::new(updater::GitHub {
+        api: format!("{}/latest", server.base),
+        current: "0.4.0".into(),
+        can_install: true,
+        cache: tmp.path().join("cache"),
+        target: Some(target.clone()),
+        opener: Arc::new(|_: &str| panic!("no release page for a build that installs")),
+    });
+    let h = start_full(Arc::new(|_| None), Some(backend), None, |_, _| {});
+    h.call(Command::CheckUpdates).await.unwrap();
+    h.call(Command::InstallUpdate).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(30), h.task)
+        .await
+        .expect("the update finished")
+        .unwrap();
+    assert!(h.events.quit.load(Ordering::SeqCst));
+    assert_eq!(std::fs::read(&target).unwrap(), build);
+    assert_eq!(updater::take_restart(), Some(target));
+    let messages: Vec<String> = h
+        .events
+        .states
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, s)| s["update"]["message"].as_str().unwrap().to_string())
+        .collect();
+    let partway = messages.iter().filter(|m| {
+        m.strip_prefix("Downloading update… ")
+            .and_then(|p| p.strip_suffix('%'))
+            .and_then(|n| n.parse::<u32>().ok())
+            .is_some_and(|n| n > 0 && n < 100)
+    });
+    assert!(partway.count() >= 1, "{messages:?}");
+    // the download is gone from the cache
+    assert!(std::fs::read_dir(tmp.path().join("cache"))
+        .unwrap()
+        .next()
+        .is_none());
+}
+
+// ---------------------------------------------------------------- start at log-in
+
+#[cfg(not(windows))]
+#[tokio::test(start_paused = true)]
+async fn start_at_log_in_shows_and_changes_the_entry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("autostart").join("fader-console.desktop");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    // made by the Python app
+    let python = "[Desktop Entry]\nType=Application\nName=Fader Console\n\
+                  Exec=/home/sam/fader-console --background\nX-GNOME-Autostart-enabled=true\n\
+                  NoDisplay=true\n";
+    std::fs::write(&file, python).unwrap();
+    let a = Autostart {
+        program: "/home/sam/My Apps/fader-console-x86_64".into(),
+        file: file.clone(),
+    };
+    let h = start_full(Arc::new(|_| None), None, Some(a), |_, _| {});
+    let on = |v: Value| v["autostart"].clone();
+    assert_eq!(on(h.engine.state().await.unwrap()), json!(true));
+    h.call(Command::SetAutostart { on: false }).await.unwrap();
+    assert!(!file.exists());
+    assert_eq!(on(h.engine.state().await.unwrap()), json!(false));
+    h.call(Command::SetAutostart { on: true }).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "[Desktop Entry]\nType=Application\nName=Fader Console\n\
+         Exec='/home/sam/My Apps/fader-console-x86_64' --background\n\
+         X-GNOME-Autostart-enabled=true\nNoDisplay=true\n"
+    );
+    assert_eq!(on(h.engine.state().await.unwrap()), json!(true));
+    // changed outside the app: read again when the window opens
+    std::fs::remove_file(&file).unwrap();
+    h.call(Command::WindowShown { shown: true }).await.unwrap();
+    assert_eq!(on(h.engine.state().await.unwrap()), json!(false));
+}
+
+#[tokio::test(start_paused = true)]
+async fn start_at_log_in_where_it_cant_be_changed() {
+    let h = start(|_, _| {});
+    assert_eq!(h.engine.state().await.unwrap()["autostart"], Value::Null);
+    assert!(h.call(Command::SetAutostart { on: true }).await.is_err());
+    // and without an updater, nothing is checked
+    assert!(h.call(Command::CheckUpdates).await.is_err());
 }

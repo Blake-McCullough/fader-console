@@ -396,3 +396,30 @@ test("updates: check and install", async () => {
   });
   expect(screen.getByRole("button", { name: "Open the release page" })).toBeInTheDocument();
 });
+
+test("updates: check now says Checking… until the engine answers, then the result", async () => {
+  const snap = fakeSnapshot();
+  snap.update = { available: false, version: null, busy: false, message: "", can_install: true };
+  let answer: (v: unknown) => void = () => {};
+  const engine = pretendEngine(snap, { check_updates: () => new Promise((r) => (answer = r)) });
+  render(App);
+  await settle();
+  await openPage("Updates");
+  expect(screen.getByRole("status")).toHaveTextContent("");
+  await fireEvent.click(screen.getByRole("button", { name: "Check now" }));
+  await settle();
+  expect(engine.sent("check_updates")).toHaveLength(1);
+  expect(screen.getByRole("status")).toHaveTextContent("Checking…");
+  expect(screen.getByRole("button", { name: "Check now" })).toBeDisabled();
+  await engine.publish((s) => {
+    s.update = { available: false, version: "1.2.3", busy: false, message: "", can_install: true };
+  });
+  answer(null);
+  await settle();
+  expect(screen.getByRole("status")).toHaveTextContent("You have the latest version.");
+  // an error from the check stays on show
+  await engine.publish((s) => {
+    s.update.message = "Could not check for updates: GitHub said 500";
+  });
+  expect(screen.getByRole("status")).toHaveTextContent("Could not check for updates: GitHub said 500");
+});
