@@ -98,15 +98,15 @@
             track={6}
             thumb={18}
             fill="#4CB8F5"
-            trackColor="#2F3F50"
+            trackColor="#3D4550"
             thumbColor="#4CB8F5"
             onchange={(v) => api.setMaster(v)}
           />
         </div>
         <MuteButton
           flyout
-          size={44}
-          height={44}
+          size={36}
+          height={36}
           muted={!!master?.muted}
           disabled={!master}
           label={master?.muted ? "Unmute the master volume" : "Mute the master volume"}
@@ -241,7 +241,7 @@
             <svg width="18" height="36" viewBox="0 0 18 36" role="img" aria-label="Fader {i + 1} screen (drawn)">
               <rect width="18" height="36" fill="#000" />
               {#if f}
-                <rect x="4" y="5" width="10" height="10" rx="2" fill={f.idle || f.muted ? "#4A4F59" : `#${f.color}`} />
+                <rect x="4" y="5" width="10" height="10" rx="2" fill={f.idle ? "#4A4F59" : `#${f.color}`} />
                 <rect x="4" y="19" width="10" height="2" fill="#fff" />
                 <rect x="5" y="24" width="8" height="1.5" fill="#9aa1ac" />
               {/if}
@@ -289,7 +289,7 @@
   }
 
   h1 {
-    margin: 2px 0 0;
+    margin: 0;
     font-size: 15px;
     font-weight: 700;
     line-height: 20px;
@@ -299,9 +299,10 @@
     display: flex;
     align-items: center;
     gap: 7px;
-    margin: 2px 0 0;
+    margin: 0;
     color: #a3a9b3;
-    font-size: 13px;
+    font-size: 12.5px;
+    line-height: 18px;
   }
 
   .status .dot {
@@ -340,7 +341,7 @@
   }
 
   .master {
-    margin: 12px -4px 0;
+    margin: 10px -4px 0;
     padding: 0 12px 0 10px;
     height: 78px;
     display: flex;
@@ -509,7 +510,7 @@
   }
 
   .name {
-    font-size: 15px;
+    font-size: 14px;
     font-weight: 600;
     white-space: nowrap;
   }
@@ -518,7 +519,7 @@
     flex: 1;
     min-width: 0;
     color: #a3a9b3;
-    font-size: 13px;
+    font-size: 12px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -542,7 +543,7 @@
   }
 
   .also {
-    margin-top: 17px;
+    margin-top: 14px;
     border-top: 1px solid #353941;
     padding-top: 14px;
   }

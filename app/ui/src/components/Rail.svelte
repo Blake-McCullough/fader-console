@@ -92,12 +92,12 @@
   .item {
     width: 68px;
     height: 60px;
-    padding: 10px 0 0;
+    padding: 11px 0 0;
     box-sizing: border-box;
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 5px;
+    gap: 6px;
     border: none;
     border-radius: 12px;
     background: transparent;

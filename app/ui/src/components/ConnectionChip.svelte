@@ -15,12 +15,12 @@
     align-items: center;
     gap: 8px;
     height: 35px;
-    padding: 0 15px;
+    padding: 0 14px;
     box-sizing: border-box;
     border-radius: 18px;
     background: var(--raised);
     color: var(--muted);
-    font-size: 14px;
+    font-size: 13.5px;
     font-weight: 500;
     white-space: nowrap;
   }

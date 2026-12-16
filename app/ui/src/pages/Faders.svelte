@@ -64,7 +64,7 @@
   .hint {
     margin: 0;
     color: var(--muted);
-    font-size: 13px;
+    font-size: 12px;
   }
 
   .right {
