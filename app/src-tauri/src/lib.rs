@@ -3,6 +3,9 @@
 pub mod cli;
 pub mod config;
 pub mod diagnose;
+pub mod icons;
+pub mod protocol;
+pub mod py;
 pub mod version;
 #[cfg(windows)]
 mod win_console;
