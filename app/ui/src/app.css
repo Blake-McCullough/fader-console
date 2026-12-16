@@ -1,10 +1,222 @@
+/* Design tokens of the main window ("A · Mixing desk") and the tray flyout ("C · Tray flyout").
+   The fonts are bundled (SIL Open Font License), so the app works offline. */
+@import "@fontsource/inter/400.css";
+@import "@fontsource/inter/500.css";
+@import "@fontsource/inter/600.css";
+@import "@fontsource/inter/700.css";
+@import "@fontsource/space-grotesk/500.css";
+@import "@fontsource/space-grotesk/600.css";
+@import "@fontsource/space-grotesk/700.css";
+
 :root {
   color-scheme: dark;
-  font-family: system-ui, sans-serif;
-  background: #121318;
-  color: #e8e9ee;
+  --bg: #0f1115;
+  --rail: #0a0c0f;
+  --rail-border: #1e232a;
+  --rail-current: #1a1f27;
+  --card: #161a20;
+  --card-border: #232831;
+  --raised: #1d2128;
+  --raised-border: #2e343d;
+  --raised-hover: #242932;
+  --chip: #1f242c;
+  --chip-text: #aeb4be;
+  --text: #e8eaed;
+  --muted: #9aa1ac;
+  --muted-2: #8a919c;
+  --accent: #3da5ff;
+  --accent-text: #061321;
+  --ok-dot: #34c77b;
+  --ok-chip: #12241a;
+  --ok-text: #8fe0ae;
+  --warn-dot: #f0b03c;
+  --off-dot: #6b727d;
+  --mute: #3a1820;
+  --mute-border: #5a2530;
+  --mute-text: #ff8a9c;
+  --track: #262b33;
+  --master-card: #141b24;
+  --master-border: #24405e;
+  --master-chip: #1b2e44;
+  --master-chip-text: #8fcbff;
+  --font: "Inter", system-ui, sans-serif;
+  --display: "Space Grotesk", "Inter", system-ui, sans-serif;
+
+  font-family: var(--font);
+  font-size: 14px;
+  line-height: 1.4;
+  background: var(--bg);
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+  font-synthesis: none;
 }
 
+html,
 body {
   margin: 0;
+  height: 100%;
+}
+
+#app {
+  height: 100%;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: default;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* A button on a raised surface (also inputs and selects). */
+.raised {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 14px;
+  background: var(--raised);
+  border: 1px solid var(--raised-border);
+  border-radius: 10px;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.raised:hover:not(:disabled) {
+  background: var(--raised-hover);
+}
+
+.raised:disabled {
+  color: #6f7682;
+}
+
+.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.primary:hover:not(:disabled) {
+  background: #5bb3ff;
+}
+
+input.field,
+select.field,
+textarea.field {
+  height: 36px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  background: var(--raised);
+  border: 1px solid var(--raised-border);
+  border-radius: 10px;
+  color: var(--text);
+  font-size: 14px;
+}
+
+input.field::placeholder {
+  color: var(--muted-2);
+}
+
+input.field:focus,
+select.field:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+
+select.field option {
+  background: var(--raised);
+}
+
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--accent);
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  flex: none;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--chip);
+  color: var(--chip-text);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--card-border);
+  border-radius: 18px;
+  padding: 16px;
+  box-sizing: border-box;
+}
+
+.page-title {
+  margin: 0;
+  font-family: var(--display);
+  font-size: 28px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.2px;
+}
+
+.hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.small {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #2a3039;
+  border-radius: 5px;
+  border: 2px solid var(--bg);
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
 }
