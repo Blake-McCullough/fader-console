@@ -330,10 +330,34 @@ pub fn find_icon_file(dirs: &IconDirs, name: &str) -> Option<PathBuf> {
     None
 }
 
+/// Biggest icon file read (a program's own file can end up here as its "icon": it's only
+/// looked at if it starts like a picture).
+const MAX_ICON_FILE: u64 = 32 << 20;
+
+/// The file's bytes if it can be a picture: an SVG, an XPM or a format the image crate knows.
+fn read_picture(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut head = [0u8; 64];
+    let n = file.read(&mut head)?;
+    let head = &head[..n];
+    let svg = path.to_string_lossy().ends_with(".svg");
+    if !svg && !head.starts_with(b"/* XPM */") && image::guess_format(head).is_err() {
+        return Ok(None);
+    }
+    let mut data = head.to_vec();
+    file.take(MAX_ICON_FILE).read_to_end(&mut data)?;
+    Ok(Some(data))
+}
+
 /// Opens an icon file: SVG (drawn at 64x64), XPM, or anything the image crate reads.
 pub fn open_image(path: &Path) -> Option<RgbaImage> {
-    let data = match std::fs::read(path) {
-        Ok(d) => d,
+    let data = match read_picture(path) {
+        Ok(Some(d)) => d,
+        Ok(None) => {
+            log::debug!("{} isn't a picture", path.display());
+            return None;
+        }
         Err(e) => {
             log::debug!("can't open icon {}: {e}", path.display());
             return None;
@@ -585,6 +609,9 @@ mod tests {
         // a broken file gives no icon
         t.put("/usr/share/pixmaps/broken.png", b"not a png");
         assert!(icons.image("broken").is_none());
+        // nor does a program's own file given as its icon
+        let exe = std::env::current_exe().unwrap();
+        assert!(icons.image(exe.to_str().unwrap()).is_none());
     }
 
     #[test]
