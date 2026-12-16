@@ -1,0 +1,5 @@
+# build output and installed packages
+ui/node_modules/
+ui/dist/
+src-tauri/target/
+src-tauri/gen/schemas/
