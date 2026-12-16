@@ -21,6 +21,10 @@ Unknown messages are ignored in both directions. Fader / channel numbers start a
 | `MUTE <n> <0\|1>` | Mute changed on the PC. |
 | `COLOR <n> <RRGGBB>` | Accent / LED colour for channel *n* (hex). |
 | `ICON <id> 64 64 <base64>` | Icon pixels: 64×64 RGB565, little-endian, base64. Stored in the console's flash. Only sent when the console asks with `NEEDICON`. |
+| `GETSET` | Send all the console's settings: the console answers with `SET` and `INFO` lines, then `SETEND`. |
+| `SET <key> <value>` | Change a console setting (see the table below). It's saved, and the console answers with `SET <key> <value>` as it now is. |
+| `GETAREAS` | List the Home Assistant areas that have lights: the console answers with `AREA` lines, then `AREAEND`. |
+| `PREVIEW <0\|1>` | Start / stop sending what the screens show (`SCR`). USB only; it stops by itself when the PC goes quiet. |
 
 Icon ids: 1–24 characters, letters, digits, `-` or `_`.
 
@@ -36,3 +40,28 @@ Icon ids: 1–24 characters, letters, digits, `-` or `_`.
 | `BTN <n> <1\|0>` | Button *n* on the button board pressed / released. |
 | `NEEDICON <id>` | The console doesn't have this icon yet. |
 | `PONG` | Reply to `PING`. |
+| `SET <key> <value>` | A setting's value (reply to `GETSET` or `SET`). |
+| `INFO <key> <value>` | Read-only state, with `GETSET`: `wifi` (network name or `-`), `ip`, `ha` (`online`, `offline` or `off`), `main` (main screen size, e.g. `240x320`). |
+| `SETEND` | End of the `GETSET` reply. |
+| `RESTART` | The setting just changed needs a restart; the console restarts in about a second. |
+| `AREA <id> <hidden 0\|1> <name…>` | A Home Assistant area with lights. |
+| `AREAEND` | End of the area list. |
+| `SCR <n> <w> <h> <data>` | What screen *n* shows (0 = main, 1–4 = fader screens), *w*×*h* pixels. `data` is base64 of RGB565 pixels (little-endian), run-length coded: a byte *h*, then if *h* < 128, *h*+1 pixels as they are; if *h* ≥ 128, one pixel repeated (*h* & 127) + 2 times. Sent when the screen changes, at most ~8 times a second per fader screen and ~3 for the main screen. |
+
+## Console settings (`SET`)
+
+| Key | Values | Notes |
+|---|---|---|
+| `backlight` | 10–255 | Screen brightness |
+| `mainScreen` | 0 = 3.2" ILI9341 (240×320), 1 = 3.5" ST7796 (320×480) | Restarts the console; also sets `mainInvert` to the usual value for that screen |
+| `mainInvert` | 0 / 1 | Main screen colours inverted |
+| `mainFlip` | 0 / 1 | Main screen upside down |
+| `faderInvert` | 0 / 1 | Fader screen colours inverted |
+| `ledCount` | 0–200 | RGB LEDs on the strip (0 = none) |
+| `ledBrightness` | 0–255 | |
+| `encSteps` | 1–8 | Encoder steps per click |
+| `bluetooth` | 0 / 1 | Bluetooth link to the PC. Turning it off drops a Bluetooth connection. |
+| `autoUpdate` | 0 / 1 | Install firmware updates automatically |
+| `haUrl` | text | Home Assistant address, e.g. `http://homeassistant.local:8123` |
+| `haToken` | text, or `-` to clear | Home Assistant long-lived access token. The console never sends it back: `SET haToken` answers `1` (set) or `0`. |
+| `hiddenAreas` | area ids, comma separated | Areas left out of smart home mode |

@@ -42,6 +42,26 @@ void HomeAssistant::begin() {
   ws.onMessage([this](const char *d, size_t n) { handle(d, n); });
 }
 
+void HomeAssistant::reconfigure() {
+  url = settings.haUrl;
+  token = settings.haToken;
+  err = "";
+  if (configured() && !parseUrl()) err = "Bad Home Assistant address";
+  ws.close();
+  authed = false;
+  structureLoaded = false;
+  areas.clear();
+  lights.clear();
+  allAreas.clear();
+  structureVersion++;
+  lastAttempt = 0;
+  retryDelay = 0;
+}
+
+void HomeAssistant::refresh() {
+  if (online()) requestStructure();
+}
+
 void HomeAssistant::loop() {
   if (!configured()) return;
   ws.poll();
@@ -101,10 +121,12 @@ void HomeAssistant::applyStructure(JsonVariantConst arr) {
   std::vector<HaLight> old = lights;
   areas.clear();
   lights.clear();
+  allAreas.clear();
   for (JsonVariantConst a : arr.as<JsonArrayConst>()) {
     HaArea area;
     area.id = a["id"].as<const char *>();
     area.name = a["n"] | area.id.c_str();
+    allAreas.push_back({area.id, area.name});
     String hidden = "," + settings.hiddenAreas + ",";
     if (hidden.indexOf("," + area.id + ",") >= 0) continue;
     for (JsonVariantConst e : a["e"].as<JsonArrayConst>()) {

@@ -22,6 +22,7 @@
 #include "Inputs.h"
 #include "Leds.h"
 #include "PcLink.h"
+#include "PcSettings.h"
 #include "Net.h"
 #include "OtaUpdate.h"
 #include "HomeAssistant.h"
@@ -246,7 +247,7 @@ void setup() {
 void loop() {
   PcLink::poll();
   String line;
-  while (PcLink::nextLine(line)) volumeMode.onPcLine(line);
+  while (PcLink::nextLine(line)) if (!PcSettings::handle(line)) volumeMode.onPcLine(line);
 
   Inputs::poll();
   Inputs::Event ev;
@@ -265,4 +266,5 @@ void loop() {
   if (view != View::Closed && millis() - menuTouched > 30000) closeMenu();
   Leds::show();
   Screens::flush();
+  PcSettings::loop();
 }

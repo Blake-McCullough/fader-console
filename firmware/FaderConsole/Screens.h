@@ -21,6 +21,8 @@ void flush();                             // pushes changed screens, a bit at a 
 void pushNow(int screen);                 // push one screen immediately (progress screens)
 void setBacklight(uint8_t level);
 void applyMainOptions();                  // settings.mainFlip / mainInvert changed: apply and redraw
+void applyFaderOptions();                 // settings.screenInvert changed: set the fader screens up again
+uint32_t pushCount(int screen);           // bumps each time that screen is sent to the display (for previews)
 const char *mainName(uint8_t type);       // "3.2\"" (ILI9341 240x320) / "3.5\"" (ST7796 320x480)
 
 }  // namespace Screens

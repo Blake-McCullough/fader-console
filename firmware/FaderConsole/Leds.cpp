@@ -19,6 +19,17 @@ void begin() {
   strip->show();
 }
 
+void reconfigure() {
+  if (strip) {
+    strip->clear();
+    strip->show();
+    delete strip;
+    strip = nullptr;
+  }
+  begin();
+  dirty = true;
+}
+
 void setFader(int idx, uint32_t rgb) {
   if (idx < 0 || idx >= NUM_FADERS || faderColour[idx] == rgb) return;
   faderColour[idx] = rgb;

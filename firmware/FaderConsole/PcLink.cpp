@@ -177,6 +177,13 @@ void send(const String &line) {
   }
 }
 
+void sendRaw(const char *data, size_t n) {
+  if (active == LINK_USB) { if (Serial) Serial.write((const uint8_t *)data, n); }
+  else if (active == LINK_UART) Serial0.write((const uint8_t *)data, n);
+}
+
+bool onUsb() { return active == LINK_USB || active == LINK_UART; }
+
 bool connected() { return active != LINK_NONE && millis() - lastRx < 6000; }
 bool usbActive() { return connected() && (active == LINK_USB || active == LINK_UART); }
 bool bleConnected() { return bleConn; }

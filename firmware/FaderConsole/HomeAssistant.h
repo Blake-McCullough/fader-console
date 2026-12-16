@@ -21,6 +21,10 @@ struct HaArea {
   std::vector<int> lights;   // indexes into HomeAssistant::lights
 };
 
+struct HaAreaName {          // every area with lights, hidden ones included (for the PC app's area list)
+  String id, name;
+};
+
 class HomeAssistant {
  public:
   void begin();
@@ -32,8 +36,12 @@ class HomeAssistant {
 
   std::vector<HaArea> areas;
   std::vector<HaLight> lights;
+  std::vector<HaAreaName> allAreas;
   uint32_t structureVersion = 0;   // bumps when areas / lights change
   uint32_t stateVersion = 0;       // bumps when any light state changes
+
+  void reconfigure();                    // settings.haUrl / haToken changed: reconnect with them
+  void refresh();                        // settings.hiddenAreas changed: reload the areas
 
   void setLevel(int light, int pct);     // 0 = off
   void setAreaPower(int area, bool on);

@@ -15,6 +15,7 @@ static Adafruit_SPITFT *big = nullptr;     // whichever main screen driver is in
 static GFXcanvas16 *cv[NUM_FADERS + 1];
 static bool dirty[NUM_FADERS + 1];
 static uint32_t lastPush[NUM_FADERS + 1];
+static uint32_t pushes[NUM_FADERS + 1];
 static int rr = 0;
 
 void begin() {
@@ -36,12 +37,9 @@ void begin() {
 
   for (int i = 0; i < NUM_FADERS; i++) {
     small[i] = new Adafruit_ST7735(&spi, PIN_CS_FADER[i], PIN_LCD_DC, -1);
-    small[i]->initR(settings.screenInvert ? INITR_MINI160x80_PLUGIN : INITR_MINI160x80);
-    small[i]->setSPISpeed(27000000);
-    small[i]->setRotation(0);                       // upright: 80 wide x 160 tall
-    small[i]->fillScreen(ST77XX_BLACK);
     cv[i] = new GFXcanvas16(FW, FH);
   }
+  applyFaderOptions();
   // main screen: reset comes from the I/O chip, so no reset pin here
   if (settings.mainScreen == 1) {
     ST7796 *st = new ST7796(&spi, PIN_CS_MAIN, PIN_LCD_DC);
@@ -69,6 +67,18 @@ void markDirty(int screen) { if (screen >= 0 && screen <= MAIN) dirty[screen] = 
 void markAllDirty() { for (int i = 0; i <= MAIN; i++) dirty[i] = true; }
 void setBacklight(uint8_t level) { ledcWrite(PIN_LCD_BLK, level); }
 
+void applyFaderOptions() {
+  for (int i = 0; i < NUM_FADERS; i++) {
+    small[i]->initR(settings.screenInvert ? INITR_MINI160x80_PLUGIN : INITR_MINI160x80);
+    small[i]->setSPISpeed(27000000);
+    small[i]->setRotation(0);                       // upright: 80 wide x 160 tall
+    small[i]->fillScreen(ST77XX_BLACK);
+    dirty[i] = true;
+  }
+}
+
+uint32_t pushCount(int screen) { return (screen >= 0 && screen <= MAIN) ? pushes[screen] : 0; }
+
 void applyMainOptions() {
   if (!big) return;
   big->setRotation(settings.mainFlip ? 2 : 0);    // portrait, either way up
@@ -86,6 +96,7 @@ void flush() {
     if (!cv[i]->getBuffer()) continue;
     if (i == MAIN) big->drawRGBBitmap(0, 0, cv[i]->getBuffer(), MW, MH);
     else small[i]->drawRGBBitmap(0, 0, cv[i]->getBuffer(), FW, FH);
+    pushes[i]++;
     rr = (i + 1) % (MAIN + 1);
     return;
   }
@@ -97,6 +108,7 @@ void pushNow(int i) {
   lastPush[i] = millis();
   if (i == MAIN) big->drawRGBBitmap(0, 0, cv[i]->getBuffer(), MW, MH);
   else small[i]->drawRGBBitmap(0, 0, cv[i]->getBuffer(), FW, FH);
+  pushes[i]++;
 }
 
 }  // namespace Screens
