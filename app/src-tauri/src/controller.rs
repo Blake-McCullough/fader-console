@@ -265,6 +265,9 @@ pub struct Controller {
     pub mode: String,
     pub console_version: Option<String>,
     icon_jobs: HashSet<String>,
+    /// Apps whose icon was looked up when there was nothing to look in (not running and not
+    /// known yet): looked up again once there is.
+    icons_without_source: HashSet<String>,
     icon_requests: Vec<IconRequest>,
     audio_error: String,
     pub console_settings: IndexMap<String, String>,
@@ -312,6 +315,7 @@ impl Controller {
             mode: "pc".into(),
             console_version: None,
             icon_jobs: HashSet::new(),
+            icons_without_source: HashSet::new(),
             icon_requests: Vec::new(),
             audio_error: String::new(),
             console_settings: IndexMap::new(),
@@ -520,7 +524,7 @@ impl Controller {
         let Some(key) = key.filter(|k| !k.is_empty()) else {
             return;
         };
-        if key == MASTER || self.icons.known(key) || self.icon_jobs.contains(key) {
+        if key == MASTER || self.icon_jobs.contains(key) {
             return;
         }
         let known = self.config.known_apps.get(key);
@@ -535,6 +539,14 @@ impl Controller {
         .flatten()
         .find(|s| !s.is_empty())
         .map(str::to_string);
+        // an app shown before it ever ran (e.g. at a connection made before the first audio
+        // read) has no icon to find yet: look again once it runs (the Python app never does)
+        if self.icons.known(key) && !(source.is_some() && self.icons_without_source.remove(key)) {
+            return;
+        }
+        if source.is_none() {
+            self.icons_without_source.insert(key.to_string());
+        }
         self.icon_jobs.insert(key.to_string());
         self.icon_requests.push(IconRequest {
             key: key.to_string(),
@@ -1678,6 +1690,45 @@ mod tests {
         assert_eq!(c.page, 1);
         c.handle_line("BTN 12 1"); // not set: nothing
         assert_eq!(pressed.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn an_app_seen_before_it_ran_gets_its_icon_once_it_runs() {
+        let fake = FakeAudio::new([Session::new(MASTER, "Master", 0.5, false)]);
+        let mut cfg = Config::default();
+        cfg.pages[0].faders[1] = Slot::app("spotify");
+        let mut c = Controller::new(
+            Box::new(fake.clone()),
+            cfg,
+            Box::new(MemoryIconStore::new()),
+        );
+        let sent = Lines::default();
+        c.attach(sent.sink());
+        c.refresh();
+        // not running and never seen: nothing to look in
+        let wanted = c.take_icon_requests();
+        assert_eq!(wanted.len(), 1);
+        assert_eq!(
+            (wanted[0].key.as_str(), wanted[0].source.as_deref()),
+            ("spotify", None)
+        );
+        c.icon_loaded("spotify", None);
+        c.refresh();
+        assert!(c.take_icon_requests().is_empty()); // not asked again while there's nothing
+                                                    // it starts: looked up again, with its icon source this time
+        let mut s = Session::new("spotify", "Spotify", 0.8, false);
+        s.icon_source = Some("spotify-client".into());
+        fake.add(s);
+        c.refresh();
+        let wanted = c.take_icon_requests();
+        assert_eq!(wanted.len(), 1);
+        assert_eq!(wanted[0].source.as_deref(), Some("spotify-client"));
+        let info = IconInfo::from_rgb("spotify", &[0, 0, 0].repeat(64 * 64), None);
+        c.icon_loaded("spotify", info.clone());
+        assert!(sent.has(&format!("CH 2 {} 80 0 Spotify", info.unwrap().id)));
+        // found or not, that was the last look
+        c.refresh();
+        assert!(c.take_icon_requests().is_empty());
     }
 
     #[test]
