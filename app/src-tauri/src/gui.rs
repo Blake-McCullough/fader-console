@@ -63,6 +63,7 @@ pub fn run(
     tauri::async_runtime::set(rt.handle().clone());
     let handle = rt.handle().clone();
     let app = tauri::Builder::default()
+        .register_uri_scheme_protocol("icon", |_ctx, request| icon_response(request.uri()))
         .invoke_handler(tauri::generate_handler![
             app_version,
             get_state,
@@ -145,6 +146,53 @@ pub fn run(
     });
     rt.shutdown_timeout(Duration::from_secs(1));
     ExitCode::from(code.clamp(0, 255) as u8)
+}
+
+// ---------------------------------------------------------------- icon://<key>
+
+/// The app key an `icon:` address asks for: `icon://localhost/<key>` (WebKitGTK),
+/// `http://icon.localhost/<key>` (WebView2) or `icon://<key>`; percent-encoded.
+pub fn icon_key(uri: &tauri::http::Uri) -> Option<String> {
+    let path = uri.path().trim_start_matches('/');
+    let raw = if path.is_empty() {
+        uri.host().unwrap_or("")
+    } else {
+        path
+    };
+    let key = percent_decode(raw)?;
+    (!key.is_empty()).then_some(key)
+}
+
+fn percent_decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// The app's icon as a PNG, or 404 when it has none (yet).
+fn icon_response(uri: &tauri::http::Uri) -> tauri::http::Response<Vec<u8>> {
+    let png = icon_key(uri).and_then(|k| crate::icons::web_icon(&k));
+    let builder = tauri::http::Response::builder().header("Access-Control-Allow-Origin", "*");
+    let response = match png {
+        Some(png) => builder
+            .status(200)
+            .header("Content-Type", "image/png")
+            .header("Cache-Control", "no-cache")
+            .body(png.as_ref().clone()),
+        None => builder.status(404).body(Vec::new()),
+    };
+    response.unwrap_or_default()
 }
 
 // ---------------------------------------------------------------- commands
@@ -324,4 +372,35 @@ fn open_flyout() {
 #[tauri::command]
 async fn quit(engine: State<'_, EngineHandle>) -> Answer {
     engine.call(Command::Quit).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn icon_addresses_give_the_app_key() {
+        let key = |s: &str| icon_key(&s.parse().unwrap());
+        assert_eq!(key("icon://localhost/spotify").as_deref(), Some("spotify"));
+        assert_eq!(
+            key("http://icon.localhost/spotify.exe").as_deref(),
+            Some("spotify.exe")
+        );
+        assert_eq!(key("icon://firefox").as_deref(), Some("firefox"));
+        assert_eq!(
+            key("icon://localhost/alsa%20plug-in%20%5Bmpv%5D").as_deref(),
+            Some("alsa plug-in [mpv]")
+        );
+        assert_eq!(
+            key("icon://localhost/M%C3%BAsica.exe").as_deref(),
+            Some("Música.exe")
+        );
+        assert_eq!(key("icon://localhost/bad%zz"), None);
+    }
+
+    #[test]
+    fn unknown_icons_are_not_found() {
+        let r = icon_response(&"icon://localhost/no-such-app".parse().unwrap());
+        assert_eq!(r.status(), 404);
+    }
 }

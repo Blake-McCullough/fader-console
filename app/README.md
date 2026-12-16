@@ -13,8 +13,8 @@ releases still ship the Python app, and the builds from this folder are test dow
 
 - Rust (stable, 1.88 or newer) and Node.js 22.
 - **Linux:** Tauri's system libraries. On Debian/Ubuntu:
-  `sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libdbus-1-dev pkg-config`
-  (D-Bus is for Bluetooth)
+  `sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libdbus-1-dev libpulse-dev pkg-config`
+  (D-Bus is for Bluetooth and the media buttons, libpulse for the audio)
 - **Windows:** the Microsoft C++ build tools and the WebView2 runtime (built into Windows 11).
 
 ## Build and run
@@ -61,7 +61,7 @@ The engine's tests run against fake consoles and fake audio in tokio's paused ti
 the whole app headless against the pretend console below (Linux).
 
 The Rust tests carry over the Python app's tests (`pc/tests/test_protocol.py`,
-`test_layout.py`, `test_controller.py`) one for one, under the same names. Some tests check
+`test_layout.py`, `test_controller.py`, `test_icons.py`) one for one, under the same names. Some tests check
 against output of the Python app itself, kept in `src-tauri/tests/fixtures/`:
 
 - `python_config_*.json`: settings files as the Python app reads and saves them. The Rust app
@@ -70,6 +70,10 @@ against output of the Python app itself, kept in `src-tauri/tests/fixtures/`:
   Rust controller replays them and must send the same lines. Remake it, after a change to the
   Python controller, with `python3 app/src-tauri/tests/fixtures/gen_controller_trace.py` from
   the repository root.
+- `icon_pixels.json`: what the Python app's `icons.py` (Pillow) makes of a set of test
+  pictures: the console's RGB565 pixels, the accent colour and the window's thumbnail, and an
+  XPM file decoded. The Rust icon code must give the same bytes. Remake it with
+  `python3 app/src-tauri/tests/fixtures/gen_icon_pixels.py`.
 
 The workflow [`.github/workflows/app.yml`](../.github/workflows/app.yml) runs all of this on
 Windows and Linux for every change under `app/`, then builds `FaderConsole.exe` (artifact
@@ -86,9 +90,10 @@ copy and a Rust copy keep each other out too: a second start opens the first one
 (or just exits, with `--background`), and `--quit` closes the running copy (exit code 1 if
 none was running).
 
-There is no audio backend yet (it comes in a later step): the app reads no volumes, `--apps`
-says so, `--diagnose` reports the backend as not in this build yet, and the snapshot's
-`audio_backend` is `none (…)`. These environment variables are for trying things out:
+`--apps` and `--diagnose` read the system's audio: Windows Core Audio, or PulseAudio (PipeWire
+through pipewire-pulse) on Linux. With no sound server or output device, `--apps` says why
+and exits with 1, and `--diagnose` says `audio channels: unavailable (…)`, which isn't a
+failure. These environment variables are for trying things out:
 
 | Variable | Effect |
 |---|---|
@@ -107,6 +112,39 @@ cd app/src-tauri
 cargo run --example fake_console                  # prints e.g. "fake console on /dev/pts/3"
 FADER_CONSOLE_FAKE_AUDIO=1 cargo run -- --no-tray -v --usb /dev/pts/3   # another terminal
 cargo run -- --quit                               # a third: stops it
+```
+
+## Audio, icons and media keys
+
+- **Windows:** the default output device's volume is the master; every audio session is one
+  app, keyed by its exe (`spotify.exe`, named `Spotify`; the system sounds are `system`). The
+  device is looked up again every 3 s and after any error. Icons are the exe's own icon.
+  Buttons 5 and up press the media keys.
+- **Linux:** the default sink is the master; the playing streams are grouped by program
+  (`application.process.binary`, else `application.name`). If the sound server goes away the
+  app shows nothing and connects again when it's back. Icons come from the programs'
+  `.desktop` files and the icon themes (PNG, SVG, XPM; Flatpak and Snap folders too). Buttons 5
+  and up go to the playing MPRIS player over D-Bus, or to `playerctl` if no player answers.
+- Icons are looked up once per app (and "no icon" is remembered) and made exactly like the
+  Python app makes them, so the console's stored icons stay valid. The window gets them as PNG
+  from `icon://<key>` (`iconUrl()` in `ui/src/lib/api.ts`).
+
+### Trying the Linux audio without a desktop
+
+A PulseAudio server with two pretend outputs and some pretend apps playing:
+
+```
+sudo apt install pulseaudio pulseaudio-utils
+export XDG_RUNTIME_DIR=/tmp/pa && mkdir -p -m 700 $XDG_RUNTIME_DIR
+printf 'load-module module-native-protocol-unix\nload-module module-null-sink sink_name=speakers\n' > /tmp/pa.pa
+pulseaudio -n -F /tmp/pa.pa --daemonize=yes --exit-idle-time=-1
+pacat --playback /dev/zero --property=application.name=Spotify --property=application.process.binary=spotify &
+pacat --playback /dev/zero --property=application.name=Firefox --property=application.process.binary=firefox &
+pacat --playback /dev/zero --property=application.name=Firefox --property=application.process.binary=firefox --channels=1 &
+
+cd app/src-tauri
+cargo run -- --apps                                        # master, spotify, firefox
+cargo test --lib live_pulseaudio -- --ignored --nocapture  # sets and mutes, checked with pactl
 ```
 
 ## Notes
