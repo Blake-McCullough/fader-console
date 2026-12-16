@@ -49,7 +49,7 @@ Or skip the IDE: download `fader-console-esp32s3-full.bin` from the latest relea
 `HardwareTest/` is a separate sketch for checking a newly built board. Flash it, work through the checks, then flash `FaderConsole` again.
 
 1. Flash it:
-   - **Arduino IDE:** open `firmware/HardwareTest/HardwareTest.ino`. Use the same libraries and Tools settings as above, except **Partition Scheme: Default 4MB with spiffs** (the test has no partition table of its own).
+   - **Arduino IDE:** open `firmware/HardwareTest/HardwareTest.ino`. Use the same libraries and Tools settings as above, except **Partition Scheme: Default 4MB with spiffs** (the test has no partition table of its own). It needs Adafruit GFX, Adafruit ST7735 and ST7789, Adafruit ILI9341, Adafruit BusIO and Adafruit NeoPixel.
    - **Or** flash `fader-console-hardware-test-esp32s3-full.bin` from a release at offset `0x0`.
 2. Open the Serial Monitor at **115200** baud. It prints a `PASS` / `FAIL` line for:
    - the chip, flash (16 MB) and PSRAM (8 MB);
@@ -58,7 +58,7 @@ Or skip the IDE: download `fader-console-esp32s3-full.bin` from the latest relea
    - each 0.96" screen shows its own colour (1 red, 2 green, 3 blue, 4 yellow), its number and a white edge all round;
    - the main screen shows RED, GREEN and BLUE bars in those colours, with a white edge all round.
    
-   If the colours are wrong, type `i` (small screens) or `I` (main screen) to flip the colour inversion, or `c` to swap red and blue on the main screen.
+   The main screen defaults to the 2.8" / 3.2" ILI9341 (240×320). For the 3.5" ST7796 (320×480), type `M`. If the colours are wrong, type `i` (small screens) or `I` (main screen) to flip the colour inversion, or `c` to swap red and blue on the ST7796.
 4. Then it switches to a live view: each small screen shows its fader as a bar, and the main screen shows the encoder, the button-board interrupt line and the four fader readings. Move each fader end to end (about 0 to 4095), and turn and press the encoder.
 5. Motor test, with 12 V connected: type `m` (or click the encoder). Each fader nudges, runs to both ends and stops in the middle. The report says if a motor didn't move, has short travel, or is wired reversed (reversed is fine: the firmware learns it). `1`–`4` tests one fader.
 

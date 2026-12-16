@@ -12,12 +12,14 @@
 #include <Adafruit_GFX.h>
 #include <Adafruit_ST7735.h>
 #include <Adafruit_NeoPixel.h>
+#include <Adafruit_ILI9341.h>
 #include "ST7796.h"
 
 // ---- things you might want to change ------------------------------------------------
 bool smallInvert = true;          // 0.96" IPS screens: colours inverted (most need this)
-bool mainInvert = true;           // 3.5" ST7796 IPS main screen: usually inverted too
-bool mainBgr = true;              // swap if the main screen shows red and blue the wrong way round
+bool mainIsSt7796 = false;        // main screen: false = 2.8" / 3.2" ILI9341 (240x320), true = 3.5" ST7796 (320x480). "M" switches
+bool mainInvert = false;          // main screen colours inverted (TN ILI9341: off, IPS ST7796: usually on). "I" switches
+bool mainBgr = true;              // ST7796 only: swap if red and blue come out the wrong way round
 uint8_t mainRotation = 0;         // 0 / 2 portrait, 1 / 3 landscape
 const int LED_COUNT = 8;          // LEDs on the strip (J5); needs the board's 5 V regulator
 const int MOTOR_PWM = 150;        // test speed, 0..255 (the motors are rated 10 V, the supply is 12 V)
@@ -41,7 +43,9 @@ const uint8_t R_IODIRA = 0x00, R_IODIRB = 0x01, R_IOCON = 0x0A, R_OLATA = 0x14, 
 // ---- state ---------------------------------------------------------------------------
 SPIClass spi(FSPI);
 Adafruit_ST7735 *small[NF];
-ST7796 *mainLcd = nullptr;
+Adafruit_SPITFT *mainLcd = nullptr;   // whichever main screen driver is in use
+ST7796 *st7796 = nullptr;
+Adafruit_ILI9341 *ili9341 = nullptr;
 Adafruit_NeoPixel strip(LED_COUNT, PIN_LED_DATA, NEO_GRB + NEO_KHZ800);
 
 bool mcpOk = false, pullupsOk = false, wireStarted = false;
@@ -186,7 +190,7 @@ static void motorTest(int only) {   // only = 0..3, or -1 for all
     return;
   }
   Serial.println("\nMotor test: hands off the faders.");
-  showMotorStatus("Motor test: hands off!");
+  showMotorStatus("Testing motors...");
   setStandby(true);
   delay(20);
   int okCount = 0, tested = 0;
@@ -223,7 +227,7 @@ static void smallPattern(int i) {
 
 static void mainPattern() {
   if (!mainLcd) return;
-  ST7796 &m = *mainLcd;
+  Adafruit_SPITFT &m = *mainLcd;
   int w = m.width(), h = m.height();
   m.fillScreen(BLACK);
   int bh = h / 4;
@@ -239,6 +243,7 @@ static void mainPattern() {
   m.setTextSize(2);
   m.setCursor(12, bh * 3 + 12);
   m.printf("MAIN SCREEN %dx%d", w, h);
+  m.setTextSize(1);
   m.setCursor(12, bh * 3 + 36);
   m.print("White border on all 4 edges?");
 }
@@ -268,9 +273,16 @@ static void initScreens() {
     small[i]->setSPISpeed(27000000);
     small[i]->setRotation(0);
   }
-  if (!mainLcd) mainLcd = new ST7796(&spi, PIN_CS_MAIN, PIN_LCD_DC);
-  mainLcd->bgr = mainBgr;
-  mainLcd->begin(40000000);
+  if (mainIsSt7796) {
+    if (!st7796) st7796 = new ST7796(&spi, PIN_CS_MAIN, PIN_LCD_DC);
+    st7796->bgr = mainBgr;
+    st7796->begin(40000000);
+    mainLcd = st7796;
+  } else {
+    if (!ili9341) ili9341 = new Adafruit_ILI9341(&spi, PIN_LCD_DC, PIN_CS_MAIN, -1);   // reset comes from the I/O chip
+    ili9341->begin(40000000);
+    mainLcd = ili9341;
+  }
   mainLcd->setRotation(mainRotation);
   mainLcd->invertDisplay(mainInvert);
 }
@@ -326,7 +338,7 @@ static void mainText(int row, uint16_t col, const char *fmt, ...) {
 
 static void mainFrame() {
   if (!mainLcd) return;
-  ST7796 &m = *mainLcd;
+  Adafruit_SPITFT &m = *mainLcd;
   m.fillScreen(BLACK);
   for (int r = 0; r < ROWS; r++) rowText[r] = "\x01";   // force every line to redraw
   m.fillRect(0, 0, m.width(), 30, GREY);
@@ -348,17 +360,17 @@ static void showMotorStatus(const char *msg) {
   if (msg) { mainText(8, ORANGE, "%s", msg); mainText(9, ORANGE, " "); return; }
   String a = "", b = "";
   for (int i = 0; i < NF; i++) {
-    String r = motorResult[i].startsWith("OK") ? "ok" : motorResult[i].startsWith("not") ? "-" : "FAIL";
-    (i < 2 ? a : b) += "M" + String(i + 1) + ":" + r + "  ";
+    String r = motorResult[i].startsWith("OK") ? "ok" : motorResult[i].startsWith("not") ? "-" : "NO";
+    (i < 2 ? a : b) += "M" + String(i + 1) + ":" + r + " ";
   }
-  mainText(8, WHITE, "Motors %s", a.c_str());
-  mainText(9, WHITE, "       %s", b.c_str());
+  mainText(8, WHITE, "Motor %s", a.c_str());
+  mainText(9, WHITE, "      %s", b.c_str());
 }
 
 static void liveFrames() {
   for (int i = 0; i < NF; i++) smallFrame(i);
   mainFrame();
-  mainText(0, mcpOk ? GREEN : RED, "I/O chip 0x20: %s", mcpOk ? "OK" : "MISSING");
+  mainText(0, mcpOk ? GREEN : RED, "I/O chip: %s", mcpOk ? "OK" : "MISSING");
   mainText(1, WHITE, "I2C: %s", i2cList.length() ? i2cList.c_str() : "nothing found");
   showMotorStatus(nullptr);
   mainText(11, CYAN, "Click: motor test");
@@ -368,8 +380,8 @@ static void liveFrames() {
 static void liveUpdate() {
   int32_t det = encCount / 4;
   bool sw = digitalRead(PIN_ENC_SW) == LOW;
-  mainText(2, WHITE, "Encoder %+ld  button %s", (long)det, sw ? "DOWN" : "up");
-  mainText(3, WHITE, "Button INT (GPIO39): %s", digitalRead(PIN_BTN_INT) ? "high" : "LOW");
+  mainText(2, WHITE, "Enc %+ld btn %s", (long)det, sw ? "DOWN" : "up");
+  mainText(3, WHITE, "Btn INT: %s", digitalRead(PIN_BTN_INT) ? "high" : "LOW");
   int v[NF];
   for (int i = 0; i < NF; i++) {
     v[i] = readWiper(i);
@@ -381,7 +393,7 @@ static void liveUpdate() {
   mainText(5, WHITE, "F3 %4d   F4 %4d", v[2], v[3]);
   String full = "";
   for (int i = 0; i < NF; i++) full += (wiperMax[i] - wiperMin[i] > 3500) ? "Y" : ".";
-  mainText(6, WHITE, "Full travel seen: %s", full.c_str());
+  mainText(6, WHITE, "Full travel: %s", full.c_str());
   if (streamWipers) Serial.printf("wipers %4d %4d %4d %4d   encoder %+ld %s\n", v[0], v[1], v[2], v[3], (long)det, sw ? "DOWN" : "");
 }
 
@@ -464,7 +476,8 @@ static void help() {
       "  s   screen colour pattern (press any key to go back)\n"
       "  i   small screens: toggle colour inversion\n"
       "  I   main screen: toggle colour inversion\n"
-      "  c   main screen: swap red/blue\n"
+      "  M   main screen type: ILI9341 240x320 <-> ST7796 320x480\n"
+      "  c   main screen: swap red/blue (ST7796)\n"
       "  o   main screen: rotate\n"
       "  b   backlight 25 / 50 / 100 %\n"
       "  l   LED strip: red, green, blue, white\n"
@@ -475,7 +488,8 @@ static void summary() {
   Serial.println("\nBy eye:");
   Serial.println("  - Each 0.96\" screen: its own colour (1 red, 2 green, 3 blue, 4 yellow), its number, a white edge all round.");
   Serial.println("  - Main screen: RED / GREEN / BLUE bars in those colours, white edge all round.");
-  Serial.println("    Wrong colours: 'I' (inversion) or 'c' (red/blue). Garbled: send me a photo.");
+  Serial.println("    Wrong colours: 'I' (inversion) or 'c' (red/blue).");
+  Serial.println("    Blank or garbled: 'M' switches between the 2.8/3.2\" ILI9341 (240x320) and the 3.5\" ST7796 (320x480).");
   Serial.println("  - Move each fader end to end: its bar follows and the reading goes ~0 to ~4095.");
   Serial.println("  - Turn the encoder both ways and press it.");
   Serial.println("Then 'm' for the motor test (12 V connected).");
@@ -536,8 +550,15 @@ static void runCommand(char c) {
       Serial.printf("Small screens inversion %s\n", smallInvert ? "on" : "off"); break;
     case 'I': mainInvert = !mainInvert; mainLcd->invertDisplay(mainInvert); mainPattern(); delay(2000); liveFrames();
       Serial.printf("Main screen inversion %s\n", mainInvert ? "on" : "off"); break;
-    case 'c': mainBgr = !mainBgr; mainLcd->bgr = mainBgr; mainLcd->setRotation(mainRotation); mainPattern(); delay(2000); liveFrames();
+    case 'c':
+      if (!mainIsSt7796) { Serial.println("'c' is for the ST7796 only (type M to switch screen type)."); break; }
+      mainBgr = !mainBgr; st7796->bgr = mainBgr; st7796->setRotation(mainRotation); mainPattern(); delay(2000); liveFrames();
       Serial.printf("Main screen colour order %s\n", mainBgr ? "BGR" : "RGB"); break;
+    case 'M':
+      mainIsSt7796 = !mainIsSt7796;
+      mainInvert = mainIsSt7796;               // IPS ST7796 usually inverted, TN ILI9341 not
+      initScreens(); screensPattern(); delay(2000); liveFrames();
+      Serial.printf("Main screen driver: %s\n", mainIsSt7796 ? "ST7796 3.5\" 320x480" : "ILI9341 240x320"); break;
     case 'o': mainRotation = (mainRotation + 1) & 3; mainLcd->setRotation(mainRotation); mainPattern(); delay(2000); liveFrames();
       Serial.printf("Main screen rotation %d\n", mainRotation); break;
     case 'b': backlight = backlight > 200 ? 64 : backlight > 100 ? 255 : 128; ledcWrite(PIN_LCD_BLK, backlight);
