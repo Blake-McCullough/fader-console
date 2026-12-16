@@ -1,9 +1,11 @@
 //! Fader Console PC app: per-app volume on the console's motorised faders.
 
+pub mod audio;
 pub mod cli;
 pub mod config;
 pub mod diagnose;
 pub mod icons;
+pub mod layout;
 pub mod protocol;
 pub mod py;
 pub mod version;
