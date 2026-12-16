@@ -8,6 +8,7 @@ releases still ship the Python app, and the builds from this folder are test dow
 |---|---|
 | `src-tauri/` | The Rust crate (`fader-console`): command line, engine, console link, audio |
 | `ui/` | The windows' front end: Svelte 5 + TypeScript + Vite, tested with Vitest |
+| `packaging/` | The Windows installer (Inno Setup) and the Arch Linux `PKGBUILD` |
 
 ## What you need
 
@@ -76,10 +77,26 @@ against output of the Python app itself, kept in `src-tauri/tests/fixtures/`:
   `python3 app/src-tauri/tests/fixtures/gen_icon_pixels.py`.
 
 The workflow [`.github/workflows/app.yml`](../.github/workflows/app.yml) runs all of this on
-Windows and Linux for every change under `app/`, then builds `FaderConsole.exe` (artifact
-`app-windows`) and the AppImage `fader-console-x86_64` (artifact `app-linux`, built on
-Ubuntu 22.04 so it runs on older distros), and checks that `--version` prints the version and
-`--diagnose` reports nothing as `FAILED`.
+Windows and Linux for every change under `app/`, then builds `FaderConsole.exe` and its
+installer `FaderConsole-Setup-x64.exe` (artifact `app-windows`) and the AppImage
+`fader-console-x86_64` (artifact `app-linux`, built on Ubuntu 22.04 so it runs on older
+distros), and checks that `--version` prints the version and `--diagnose` reports nothing as
+`FAILED`. The installer is tested too: a silent install (as the self-updater runs it) must write
+the start-at-log-in value, start the app again, report the right version from the installed
+exe, and uninstall cleanly. Called with `release: true` (the way `release.yml` calls `pc.yml`),
+the artifacts hold only the two release assets.
+
+The Windows code can be type-checked on Linux with `RUSTC_BOOTSTRAP=1` and `-Zbuild-std`; ring
+(the TLS crypto) compiles C for it, so it needs clang-cl, llvm-lib and stand-ins for three C headers
+(`assert.h`, `string.h`, `stdlib.h` with the few declarations ring uses), e.g. in `/tmp/winstub`:
+
+```
+rustup component add rust-src
+CC_x86_64_pc_windows_msvc=clang-cl AR_x86_64_pc_windows_msvc=llvm-lib \
+CFLAGS_x86_64_pc_windows_msvc="/imsvc /tmp/winstub" RUSTC_BOOTSTRAP=1 \
+  cargo clippy --all-targets --locked -Zbuild-std=std,panic_abort \
+  --target x86_64-pc-windows-msvc --target-dir /tmp/wintarget -- -D warnings
+```
 
 ## Command line
 
@@ -87,8 +104,8 @@ The same flags as the Python app: `--version`, `--background`, `--no-tray` / `--
 `--usb [PORT]`, `--ble [ADDRESS]`, `--list`, `--apps`, `--diagnose [FILE]`, `--quit`,
 `-v` / `--verbose`. Only one copy runs at a time, using the Python app's lock, so a Python
 copy and a Rust copy keep each other out too: a second start opens the first one's window
-(or just exits, with `--background`), and `--quit` closes the running copy (exit code 1 if
-none was running).
+(or just exits, with `--background`), and `--quit` closes the running copy and waits (up to
+10 s) until it has ended, so the uninstaller can remove it (exit code 1 if none was running).
 
 `--apps` and `--diagnose` read the system's audio: Windows Core Audio, or PulseAudio (PipeWire
 through pipewire-pulse) on Linux. With no sound server or output device, `--apps` says why
@@ -100,6 +117,8 @@ failure. These environment variables are for trying things out:
 | `FADER_CONSOLE_FAKE_AUDIO=1` | Made-up apps (master, Spotify, Discord, Firefox) instead of the system's audio |
 | `FADER_CONSOLE_INSTANCE=<name>` | Another single-instance lock (a name on Linux, a port on Windows), so tests don't meet a running copy |
 | `FADER_CONSOLE_RESTARTED=1` | Set by the self-updater: wait up to 10 s for the old copy's lock |
+| `FADER_CONSOLE_UPDATE_API=<url>` | Ask this address for the latest release instead of GitHub's API (as the Python app does) |
+| `FADER_CONSOLE_INSTALL_UPDATE=1` | Install an update as soon as a check finds one, as if "Update to x.y.z" was clicked (for trying the self-update without a window) |
 
 ## Trying it without a console (Linux)
 
@@ -212,3 +231,60 @@ sends `ART 1`.
 - Tauri only accepts letters, digits, `-` and `.` in its app identifier, so `tauri.conf.json`
   uses `io.github.blake-mccullough.fader-console`. The Linux desktop file and icon are meant to
   keep the Python app's name, `io.github.blake_mccullough.fader_console`, when packaging is done.
+
+## Updates and start at log-in
+
+Both work like the Python app's (`updater.py`, `autostart.py`), so either app updates the other
+and the start-at-log-in setting carries over.
+
+- **Checks:** GitHub's latest release (`FADER_CONSOLE_UPDATE_API` to ask elsewhere), 10 s after
+  start and then every 6 hours while "Check for updates automatically" is on, and on "Check
+  now". A version is newer by its first three numbers (`0.3.0-dev+…` isn't offered `0.3.0`).
+- **Installing** ("Update to x.y.z" in the tray menu or on the Updates page), only in release
+  builds (a plain `x.y.z` version): the release asset for this system
+  (`FaderConsole-Setup-x64.exe` / `fader-console-x86_64`) is downloaded, with its progress in the
+  tray menu, and refused unless it matches the release's SHA-256 `digest`.
+  - **Windows:** to `%LOCALAPPDATA%\FaderConsole\update\FaderConsole-Setup-<v>.exe`, started
+    with `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS`; the app quits and the
+    installer starts the new one with `--background`.
+  - **Linux (AppImage only):** to `$XDG_CACHE_HOME/fader-console/update/fader-console-<v>`; it
+    must run and print the new version with `--version`; then it's copied next to the AppImage
+    file (`$APPIMAGE`, not the binary mounted from it) as `<file>.new` and renamed over it, or
+    put there with `pkexec install` when the folder isn't writable. The app quits and starts the
+    new file with `--background` and `FADER_CONSOLE_RESTARTED=1`, without the AppImage's own
+    variables. A distro package or a build from source only says an update is out.
+  - **Other builds** (dev builds, the Arch package): "Open the release page" in the browser.
+- **The Python app's last release installs this app** through the same path: its installer has
+  the Python installer's AppId, folder and exe name, and the AppImage replaces its PyInstaller
+  binary. Started by a PyInstaller build, the app first starts itself again without that
+  build's unpacked libraries in `LD_LIBRARY_PATH`.
+- **Start at log-in** (Console → This PC): the `HKCU\…\Run` value `FaderConsole` =
+  `"<path>\FaderConsole.exe" --background` on Windows (the installer's Start-up task writes the
+  same), `$XDG_CONFIG_HOME/autostart/fader-console.desktop` on Linux with `Exec=<AppImage file>
+  --background`. Both are byte for byte what the Python app writes (`tests/fixtures/
+  autostart_entries.json`, made by `gen_autostart.py` from `autostart.py`), and an entry either
+  app made shows as on.
+
+### Trying the self-update (Linux)
+
+[`packaging/try-self-update.sh`](packaging/try-self-update.sh) builds two AppImages (0.3.0 and
+0.3.1 by default), serves a pretend GitHub release of the newer one on 127.0.0.1, starts the
+older one from a folder of its own with its own settings, lets it update itself
+(`FADER_CONSOLE_INSTALL_UPDATE=1`), and checks that the file was replaced and the new version
+runs with `--background` and the same settings. `cargo test --lib a_real_update` runs the same
+path in the engine with a shell script as the new build.
+
+## Packaging
+
+- **Windows:** [`packaging/fader-console.iss`](packaging/fader-console.iss) (Inno Setup 6), made
+  by CI from the built `FaderConsole.exe`:
+  `iscc /DAppVersion=<v> /DSourceDir=<folder with FaderConsole.exe> packaging\fader-console.iss`,
+  with Microsoft's WebView2 Evergreen bootstrapper (`MicrosoftEdgeWebview2Setup.exe`, from
+  https://go.microsoft.com/fwlink/p/?LinkId=2124703) beside the script. The same identity as the
+  Python app's installer, so it upgrades a Python install in place (and removes its
+  `_internal` folder). If the WebView2 Runtime is missing, setup runs the bootstrapper silently
+  before changing anything, and stops (leaving the old version) if that fails.
+- **Linux:** the AppImage, published as the single file `fader-console-x86_64`.
+- **Arch Linux:** [`packaging/PKGBUILD`](packaging/PKGBUILD) builds from source
+  (`cd app/packaging && makepkg -si`) and installs `/usr/bin/fader-console` with the Python
+  package's desktop file and icon name (`io.github.blake_mccullough.fader_console`).

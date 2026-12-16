@@ -2,7 +2,12 @@ name: App build (Rust)
 
 # Tests the Rust + Tauri app in app/ and builds it for Windows and Linux on every change to it.
 # Until the switch-over the releases still come from pc.yml; this workflow's builds are test
-# downloads (artifacts app-windows and app-linux).
+# downloads (artifacts app-windows: the installer and FaderConsole.exe; app-linux: the AppImage).
+#
+# It can be called the way release.yml calls pc.yml (workflow_call with `release: true`): then
+# the artifacts hold only the release assets, under the names the apps update from:
+# FaderConsole-Setup-x64.exe and fader-console-x86_64. The switch-over is pointing release.yml's
+# `pc` job at this file.
 on:
   push:
     paths: ["app/**", ".github/workflows/app.yml"]
@@ -21,7 +26,8 @@ permissions:
 
 concurrency:
   group: app-${{ github.workflow }}-${{ github.ref }}-${{ inputs.release }}
-  cancel-in-progress: true
+  # a release build is never cancelled by a newer push
+  cancel-in-progress: ${{ inputs.release != true }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -160,7 +166,7 @@ jobs:
         working-directory: app/src-tauri
         run: |
           npm ci --prefix ../ui
-          # the installer comes later; for now the app itself (FaderConsole.exe)
+          # the app itself (FaderConsole.exe, one file); the Inno Setup installer is made below
           npx --prefix ../ui tauri build --no-bundle --config "{\"version\":\"$BASE_VERSION\"}" -- --locked
           mkdir -p "$GITHUB_WORKSPACE/out"
           cp target/release/FaderConsole.exe "$GITHUB_WORKSPACE/out/"
@@ -182,6 +188,88 @@ jobs:
         shell: bash
         working-directory: out
         run: test "$(./FaderConsole.exe --version)" = "$VERSION"
+
+      - name: WebView2 bootstrapper for the installer
+        working-directory: app/packaging
+        run: |
+          # Microsoft's Evergreen bootstrapper (about 2 MB), packed into the installer; it only
+          # runs on PCs without the WebView2 Runtime
+          Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile MicrosoftEdgeWebview2Setup.exe
+          $sig = Get-AuthenticodeSignature MicrosoftEdgeWebview2Setup.exe
+          $sig | Format-List Status, SignerCertificate
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+            Write-Error "the WebView2 bootstrapper isn't signed by Microsoft"; exit 1
+          }
+
+      - name: Build installer
+        working-directory: app
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc "/DAppVersion=$env:VERSION" "/DSourceDir=$env:GITHUB_WORKSPACE\out" "/DOutputDir=$env:GITHUB_WORKSPACE\out" packaging\fader-console.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Get-ChildItem $env:GITHUB_WORKSPACE\out
+
+      - name: Smoke test the installer (silent install, as the self-updater runs it)
+        timeout-minutes: 3
+        working-directory: out
+        env:
+          # the installed copy starts in the tray: keep it away from GitHub's API
+          FADER_CONSOLE_UPDATE_API: http://127.0.0.1:9/latest
+        run: |
+          $dir = "$env:RUNNER_TEMP\Fader Console test"
+          $exe = "$dir\FaderConsole.exe"
+          $log = "$env:APPDATA\FaderConsole\fader-console.log"
+          Remove-Item $log -ErrorAction SilentlyContinue
+          # the default tasks (start at log-in) and the updater's arguments
+          $p = Start-Process -Wait -PassThru -FilePath .\FaderConsole-Setup-x64.exe -ArgumentList `
+            '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CLOSEAPPLICATIONS', "/DIR=`"$dir`"", "/LOG=`"$env:RUNNER_TEMP\setup.log`""
+          Get-Content "$env:RUNNER_TEMP\setup.log" | Select-Object -Last 15
+          if ($p.ExitCode -ne 0) { Write-Error "setup exit code $($p.ExitCode)"; exit 1 }
+          if (-not (Test-Path $exe)) { Write-Error "no $exe"; exit 1 }
+          # the Start-up task wrote the same Run value as the app and the Python app
+          $value = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run').FaderConsole
+          if ($value -ne "`"$exe`" --background") { Write-Error "Run value: $value"; exit 1 }
+          # the silent install started the app again (in the tray): it logs its start once it
+          # holds the single-instance lock
+          $started = $false
+          for ($i = 0; $i -lt 60 -and -not $started; $i++) {
+            Start-Sleep -Milliseconds 500
+            $started = (Test-Path $log) -and [bool](Select-String -Path $log -SimpleMatch "Fader Console app $env:VERSION" -Quiet)
+          }
+          if (-not $started) { Write-Error "the installed app didn't start"; exit 1 }
+          # the installed copy reports like the built one
+          Start-Process -Wait -FilePath $exe -ArgumentList '--diagnose', "$PWD\diag.txt"
+          Get-Content diag.txt
+          $first = (Get-Content diag.txt -TotalCount 1)
+          if ($first -ne "fader-console $env:VERSION") { Write-Error "wrong version: $first"; exit 1 }
+          if (Select-String -Path diag.txt -Pattern 'FAILED' -SimpleMatch -Quiet) { exit 1 }
+          Remove-Item diag.txt
+          "INSTALLED_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Smoke test the installed --version (into a pipe)
+        timeout-minutes: 1
+        shell: bash
+        run: test "$("$INSTALLED_DIR/FaderConsole.exe" --version)" = "$VERSION"
+
+      - name: Smoke test the uninstaller
+        timeout-minutes: 2
+        run: |
+          $dir = $env:INSTALLED_DIR
+          $exe = "$dir\FaderConsole.exe"
+          # stops the running app (--quit), then removes the files and the Run value; the
+          # uninstaller hands over to a copy of itself, so wait for the folder to go
+          Start-Process -Wait -FilePath "$dir\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          for ($i = 0; $i -lt 60 -and (Test-Path $dir); $i++) { Start-Sleep -Milliseconds 500 }
+          if (Test-Path $dir) { Get-ChildItem -Recurse $dir; Write-Error "not uninstalled"; exit 1 }
+          $run = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          if ($run.PSObject.Properties.Name -contains 'FaderConsole') { Write-Error "Run value left"; exit 1 }
+          if (Get-Process FaderConsole -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }) { Write-Error "still running"; exit 1 }
+
+      - name: Only the release asset in a release
+        if: inputs.release
+        working-directory: out
+        run: Remove-Item FaderConsole.exe
 
       - uses: actions/upload-artifact@v4
         with:

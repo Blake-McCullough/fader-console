@@ -1,0 +1,57 @@
+# Arch Linux package of the PC app (Rust + Tauri), built from the latest code on GitHub:
+#   cd app/packaging && makepkg -si
+# Like the Python app's package (pc/packaging/PKGBUILD) it builds from source and installs
+# /usr/bin/fader-console with the same desktop file and icon. A package doesn't update itself:
+# the app says when a new version is out and offers the release page.
+pkgname=fader-console-git
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="PC app for the Fader Console: per-app volume on motorised faders"
+arch=('x86_64' 'aarch64')
+url="https://github.com/Blake-McCullough/fader-console"
+license=('custom')
+depends=('webkit2gtk-4.1' 'gtk3' 'libsoup3' 'glib2' 'cairo' 'gdk-pixbuf2' 'dbus' 'libpulse'
+         'libayatana-appindicator' 'gcc-libs' 'glibc')
+optdepends=('playerctl: media buttons when no player answers over MPRIS')
+makedepends=('git' 'cargo' 'nodejs' 'npm')
+provides=('fader-console')
+conflicts=('fader-console')
+options=('!lto')
+source=("git+https://github.com/Blake-McCullough/fader-console.git")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd fader-console
+  printf "%s.r%s.%s" "$(cat VERSION)" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
+prepare() {
+  cd fader-console/app/ui
+  npm ci
+  cd ../src-tauri
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd fader-console/app/src-tauri
+  export RUSTUP_TOOLCHAIN=stable
+  # baked into the binary (build.rs), like the Python package's _build_version.py
+  export FADER_CONSOLE_VERSION="$(tr -d '[:space:]' < ../../VERSION)"
+  # builds the window's front end, then the app with it inside
+  npx --prefix ../ui tauri build --no-bundle -- --frozen
+}
+
+check() {
+  cd fader-console/app/src-tauri
+  test "$(target/release/fader-console --version)" = "$(tr -d '[:space:]' < ../../VERSION)"
+}
+
+package() {
+  cd fader-console/app
+  install -Dm755 src-tauri/target/release/fader-console "$pkgdir/usr/bin/fader-console"
+  install -Dm644 packaging/io.github.blake_mccullough.fader_console.desktop \
+    "$pkgdir/usr/share/applications/io.github.blake_mccullough.fader_console.desktop"
+  install -Dm644 src-tauri/icons/128x128@2x.png \
+    "$pkgdir/usr/share/icons/hicolor/256x256/apps/io.github.blake_mccullough.fader_console.png"
+}
