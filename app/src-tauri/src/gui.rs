@@ -1,9 +1,10 @@
 //! The windows and the tray: Tauri, its commands (what the windows ask the engine) and events
 //! (what the engine tells them: `state` and `screens`).
 //!
-//! - The main window hides when closed; the app keeps running in the tray (the first time, a
-//!   notification says so). Without a tray it opens at start, and starting the app again
-//!   shows it.
+//! - The main window is made the first time it's shown (an app started in the tray runs no
+//!   web view until then) and hides when closed; the app keeps running in the tray (the first
+//!   time, a notification says so). Without a tray it opens at start, and starting the app
+//!   again shows it.
 //! - The tray flyout is a second window (`?view=flyout`), made the first time it's opened:
 //!   frameless, on top, not in the taskbar. Windows: a left click on the tray icon opens and
 //!   closes it, above the icon. Linux: "Quick controls" in the tray menu, top right. It closes
@@ -93,11 +94,80 @@ fn engine_send(app: &tauri::AppHandle, cmd: Command) {
 
 /// Brings up the main window.
 fn show_main(app: &tauri::AppHandle) {
+    show_main_at(app, None);
+}
+
+/// Brings up the main window, on this page if given. The window is made the first time it's
+/// needed: like the Python app's, it doesn't exist before then, so an app started in the tray
+/// runs no web view.
+fn show_main_at(app: &tauri::AppHandle, page: Option<&'static str>) {
     if let Some(w) = app.get_webview_window(MAIN) {
-        let _ = w.show();
-        let _ = w.unminimize();
-        let _ = w.set_focus();
-        engine_send(app, Command::WindowShown { shown: true });
+        reveal_main(app, &w);
+        if let Some(page) = page {
+            let _ = app.emit_to(MAIN, "navigate", page);
+        }
+        return;
+    }
+    let app = app.clone();
+    off_the_handler(&MAKING_MAIN, move || match make_main(&app, page) {
+        Ok(w) => reveal_main(&app, &w),
+        Err(e) => log::warn!("can't open the window: {e}"),
+    });
+}
+
+fn reveal_main(app: &tauri::AppHandle, w: &tauri::WebviewWindow) {
+    let _ = w.show();
+    let _ = w.unminimize();
+    let _ = w.set_focus();
+    engine_send(app, Command::WindowShown { shown: true });
+}
+
+/// Makes the main window from its entry in tauri.conf.json (which Tauri doesn't make at start).
+fn make_main(
+    app: &tauri::AppHandle,
+    page: Option<&'static str>,
+) -> tauri::Result<tauri::WebviewWindow> {
+    let mut config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|w| w.label == MAIN)
+        .cloned()
+        .unwrap_or_default();
+    config.label = MAIN.into();
+    if let Some(page) = page {
+        config.url = WebviewUrl::App(format!("index.html?page={page}").into());
+    }
+    let w = WebviewWindowBuilder::from_config(app, &config)?.build()?;
+    let handle = app.clone();
+    w.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            hide_main(&handle);
+        }
+    });
+    Ok(w)
+}
+
+static MAKING_MAIN: AtomicBool = AtomicBool::new(false);
+static MAKING_FLYOUT: AtomicBool = AtomicBool::new(false);
+
+/// Makes a window on a thread of its own, once at a time (`busy`). Tauri's window builder can
+/// deadlock on Windows (WebView2) when it runs inside an event handler such as a tray click.
+fn off_the_handler(busy: &'static AtomicBool, make: impl FnOnce() + Send + 'static) {
+    if busy.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("make-window".into())
+        .spawn(move || {
+            make();
+            busy.store(false, Ordering::SeqCst);
+        });
+    if let Err(e) = spawned {
+        log::warn!("can't open the window: {e}");
+        busy.store(false, Ordering::SeqCst);
     }
 }
 
@@ -191,8 +261,7 @@ fn tray_clicked(app: &tauri::AppHandle, id: &str) {
                 engine_send(app, Command::InstallUpdate);
             } else {
                 // this build can't update itself: the Updates page offers the release page
-                show_main(app);
-                let _ = app.emit_to(MAIN, "navigate", "updates");
+                show_main_at(app, Some("updates"));
             }
         }
         tray::QUIT => engine_send(app, Command::Quit),
@@ -312,25 +381,27 @@ fn place_flyout(app: &tauri::AppHandle, w: &tauri::WebviewWindow) {
 }
 
 fn show_flyout(app: &tauri::AppHandle, anchor: Option<flyout::Rect>) {
-    let w = match app.get_webview_window(FLYOUT) {
-        Some(w) => w,
-        None => match make_flyout(app) {
-            Ok(w) => w,
-            Err(e) => {
-                log::warn!("can't open the tray flyout: {e}");
-                return;
-            }
-        },
-    };
     if let Some(shell) = app.try_state::<Shell>() {
         let mut f = shell.flyout.lock().unwrap();
         if anchor.is_some() {
             f.anchor = anchor;
         }
     }
-    place_flyout(app, &w);
-    let _ = w.show();
-    let _ = w.set_focus();
+    let reveal = |app: &tauri::AppHandle, w: &tauri::WebviewWindow| {
+        place_flyout(app, w);
+        let _ = w.show();
+        let _ = w.set_focus();
+    };
+    match app.get_webview_window(FLYOUT) {
+        Some(w) => reveal(app, &w),
+        None => {
+            let app = app.clone();
+            off_the_handler(&MAKING_FLYOUT, move || match make_flyout(&app) {
+                Ok(w) => reveal(&app, &w),
+                Err(e) => log::warn!("can't open the tray flyout: {e}"),
+            });
+        }
+    }
 }
 
 /// A left click on the tray icon: open the flyout, or close it if it's open.
@@ -430,15 +501,6 @@ pub fn run(
             });
             if let Err(e) = make_tray(app.handle()) {
                 log::warn!("can't make the tray icon: {e}");
-            }
-            if let Some(main) = app.get_webview_window(MAIN) {
-                let handle = app.handle().clone();
-                main.on_window_event(move |event| {
-                    if let WindowEvent::CloseRequested { api, .. } = event {
-                        api.prevent_close();
-                        hide_main(&handle);
-                    }
-                });
             }
             let events = Arc::new(TauriEvents(app.handle().clone()));
             let (engine, task) = {
