@@ -139,7 +139,9 @@ cargo run -- --quit                               # a third: stops it
 
 - **Main window** (design A): Faders, Collections, Joined apps, Apps, Console, Updates.
   It's made the first time it's shown (an app started in the tray runs no web view until
-  then); closing it hides it; the app keeps running in the tray. Without a tray (e.g. GNOME without
+  then); closing it hides it, and 30 s later it's let go of (made again, on the page it had
+  open, when it's next shown); the app keeps running in the tray. The flyout is let go of
+  the same way. Without a tray (e.g. GNOME without
   the AppIndicator extension) the window opens at start and starting the app again shows it.
 - **Tray flyout** (design C): the same front end at `index.html?view=flyout`, a frameless
   window fitted to its content. Windows: left-click the tray icon. Linux: "Quick controls"

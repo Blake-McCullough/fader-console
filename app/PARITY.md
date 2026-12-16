@@ -5,10 +5,13 @@ on a Linux machine (x86_64, 2 cores) with no Windows, no Bluetooth adapter and n
 The Python app stays the shipped app until every item passes on Windows **and** Linux with a
 real console; the last section is the list of what is still to do for that.
 
-Checked on branch `rust-app`: the scripted console runs used the release build
-(`tauri build --no-bundle`) of 3b3a71b; the two commits made during the check (28e3f6f, a test
-helper, and f466609, when the windows are made) don't touch that path, and the window,
-tray and memory checks were run again on the build of f466609. Python app: `pc/` from the same commit, run from source in a venv (PySide6
+Checked on branch `rust-app`. First round: the release build of 3b3a71b, with the window,
+tray and memory checks run again after f466609. Second round (after the owner's decisions):
+the scripted console scenario and the restart runs on the release build of 10c4f7d; the
+window/flyout let-go checks, memory and opening times on the build of b082683 (the two later
+commits don't touch the windows).
+
+Python app: `pc/` from the same commit, run from source in a venv (PySide6
 6.12, pyserial, pulsectl, Pillow, bleak), and a PyInstaller one-file build of it at 0.2.9 for
 the upgrade test.
 
@@ -46,9 +49,9 @@ spec asks the Rust app to always draw them). Every `ICON` payload both apps sent
 byte-identical.
 A second scenario (knob in `pages` mode, `knob_step` 5) also gives identical lines (6/6).
 
-Unit and integration tests at this commit: `cargo test` 204 + 10 passed (2 live tests
+Unit and integration tests at 10c4f7d: `cargo test` 210 + 10 passed (2 live tests
 ignored by default; both pass when run with `--ignored` against the PulseAudio server and a
-pretend MPRIS player), `npm test` 26 passed, `cargo fmt --check`, `cargo clippy --all-targets
+pretend MPRIS player), `npm test` 28 passed, `cargo fmt --check`, `cargo clippy --all-targets
 -D warnings` and `npm run check` clean, and the Windows type check (`cargo clippy` for
 `x86_64-pc-windows-msvc` with `-Zbuild-std`, as in README) clean.
 
@@ -76,10 +79,27 @@ pretend MPRIS player), `npm test` 26 passed, `cargo fmt --check`, `cargo clippy 
 | Unplug (port gone 2.5 s, back at the same path): "Console disconnected, looking again…", probes again, sends everything | PASS-FAKE | Both apps, identical lines |
 | `RESTART` with the port going away (ESP32-S3 native USB resets with the chip): status "The console is restarting…", reconnects, sends everything | PASS-FAKE | Both apps, identical lines |
 | `RESTART` on a port that stays (USB-serial board), console silent 8 s: link dropped after 6 s of silence, found again, everything re-sent | PASS-FAKE | Both apps, identical lines; ping/silence timing also in `ping_every_2s_and_a_silent_console_is_dropped_after_6s` |
-| `RESTART` on a port that stays, console back within 3 s | Same as Python (gap in both) | Neither app notices: the pings are answered again before the 6 s limit, so the link is kept, nothing is re-sent and the status stays "The console is restarting…". The firmware only says `HELLO` when asked. See "Still to check" |
+| `RESTART` on a port that stays, console back within 3 s (USB-serial board rebooting quickly) | PASS-FAKE (fixed in ca19d94; **the Python app still has this gap**) | Since ca19d94 the Rust app drops the link as soon as the console says `RESTART`, keeps "The console is restarting…", searches 2 s later and then every 3 s: probe at 2.0 s (console still silent), probe at 7.0 s, then `HELLO` and the full sync (lines below). The Python app keeps the link (the pings are answered again before its 6 s limit), sends nothing and stays "restarting". Engine tests: `restart_drops_the_link_and_the_console_gets_everything_again`, `a_console_slow_to_restart_is_searched_for_at_the_usual_pace`, `restart_over_bluetooth_drops_the_link_too` |
 | Console says `HELLO` again: dial (`MASTER`) and settings asked again | PASS-FAKE | Both apps, identical lines |
 
-**Item 2: PASS-FAKE** (with a gap the Python app shares, to look at on real hardware).
+Live, Rust app (pretend console, times from the console's `RESTART`; PINGs left out):
+
+```
+a) port kept, silent 3 s       b) port kept, silent 8 s       c) port gone 2 s
+ 2.02s HELLO FaderConsoleApp probe   2.02s probe  7.01s probe     5.02s HELLO FaderConsoleApp probe
+ 7.03s HELLO FaderConsoleApp probe  12.02s probe                   5.04s HELLO FaderConsoleApp 0.3.0-dev+…
+ 7.05s HELLO FaderConsoleApp 0.3.0-dev+…, PAGE Main|, MASTER 50 0, CH 1 - 50 0 Master, COLOR 1 3DA5FF,
+       CH 2 75a25c2b 80 0 Spotify, COLOR 2 21D862, CH 3 acb943ac 80 0 Firefox, COLOR 3 FF7803, CLR 4,
+       GETSET, GETAREAS, MASTER 50 0        (b and c: the same lines at 12.04 s and 5.04 s)
+status: … · firmware 0.3.0 → The console is restarting… → No console found over USB → Connected over USB …
+```
+
+The Python app, same run: a) nothing at all; b) probes at 7.4 s and 12.4 s, then the same
+sync; c) probe at 3.4 s and the same sync. The full scripted scenario (now with the
+quick-restart step expecting a re-sync from the Rust app) passes 47/47 again.
+
+**Item 2: PASS-FAKE.** The quick-reboot case is now handled by the Rust app on purpose; the
+Python app still misses it (see "Known differences").
 
 ## 3. Faders show master, one app, joined apps, a collection, any other app, nothing; extra pages come and go
 
@@ -255,7 +275,7 @@ time, before it fitted itself.
 ## 15. Idle CPU under 1% and memory under the Python app's
 
 Both apps idling against the pretend console with six PulseAudio streams playing, update
-checks off, 20 s to settle, then 120 s (90 s for "opened") measured: CPU from
+checks off, 20 s to settle, then 120 s measured (90 s for the first round's "opened" rows): CPU from
 `/proc/<pid>/stat` (utime+stime, % of one core), memory from `/proc/<pid>/smaps_rollup`
 summed over the app's process tree (the Rust window adds WebKitWebProcess and
 WebKitNetworkProcess). PSS shares common libraries out fairly between processes; RSS counts
@@ -268,8 +288,10 @@ StatusNotifierWatcher so both apps see a tray.
 | In the tray, window never opened (`--background`), **before** f466609 | 0.47 % | 0.68 % | 404.3 / 248.7 | 80.4 / 67.6 | FAIL |
 | In the tray, window never opened, **after** f466609 (fixed) | 0.40 % | 0.68 % | 57.5 / 45.4 | 80.4 / 67.6 | PASS |
 | Window open on the Faders page | 0.44 % | 0.95 % | 532.3 / 359.3 | 98.9 / 83.0 | FAIL (~4×) |
-| In the tray after the window was opened once and closed | 0.39 % | 0.78 % | 516.6 / 347.1 | 100.1 / 84.0 | FAIL (~4×) |
-| Same, with the window destroyed on close (experiment, not committed) | 0.48 % | | 215.6 / 148.2 | 100.1 / 84.0 | FAIL (~2×) |
+| In the tray after the window was opened once and closed, **before** b082683 (window kept hidden) | 0.39 % | 0.78 % | 516.6 / 347.1 | 100.1 / 84.0 | FAIL (~4×) |
+| Same, **after** b082683 (window let go of 30 s after closing), measured 42 s after closing | 0.32 % | 0.78 % | 200.5 / 135.0 | 100.1 / 84.0 | FAIL (~1.6× PSS) |
+| In the tray, never opened, after b082683 | 0.32 % | 0.68 % | 57.4 / 46.4 | 80.4 / 67.6 | PASS |
+| Window open, after b082683 | 0.32 % | 0.95 % | 531.8 / 360.1 | 98.9 / 83.0 | FAIL (~4×) |
 
 - **CPU: PASS** in every state (under 0.5 %, lower than the Python app's 0.7–0.95 %).
 - **Headless memory:** the Rust process's own (anonymous, private dirty) memory is 11.3 MB
@@ -277,17 +299,29 @@ StatusNotifierWatcher so both apps see a tray.
   linked against even headless (libwebkit2gtk 10.4 MB, its own 7 MB binary). So it uses half
   the memory the Python app writes to, but its RSS/PSS is 6–8 MB higher.
 - **What the spec most likely means** is the app as people run it: started at log-in in the
-  tray with the window closed. That passes now (57 vs 80 MB RSS) **until the window is opened
-  once**; after that the hidden WebKit window keeps ~350 MB PSS until the app quits, where the
-  Python app's hidden Qt window keeps ~84 MB. Destroying the window on close (tried, not
-  committed; Tauri must then also be told not to exit when its last window closes) leaves
-  ~148 MB PSS, still above the Python app, because WebKitNetworkProcess and WebKit's state in
-  the main process stay. With the window open, WebKit is ~4× the Python app's Qt window.
-  These are Xvfb numbers (software rendering); a real desktop and WebView2 on Windows will
+  tray with the window closed. Before the window is first opened that passes (57 vs 80 MB
+  RSS). Since b082683 a closed main window (and a hidden flyout) is destroyed 30 s after it
+  was hidden, so its WebKitWebProcess ends: in the tray after using the window, 200 MB RSS /
+  135 MB PSS instead of 517 / 347, against the Python app's 100 / 84. What stays, per
+  process, 33 s after closing: the app itself 105 MB PSS (25 MB anonymous, after
+  `malloc_trim`; 40 MB without it; the rest is WebKit, GTK and Mesa library pages no longer
+  shared with a web process) and WebKitNetworkProcess 25 MB PSS. WebKit gives no way to end
+  its network process while the app runs, so this wasn't chased further. With the window
+  open, WebKit is ~4× the Python app's Qt window.
+- **Opening times** (Xvfb, from the tray menu click to the window drawn): flyout 0.41–0.90 s
+  the first time (a web process starts), 0.06 s while it's kept hidden, 0.33 s when it was let
+  go of (more than 30 s since it was last open); main window mapped 0.22 s after a second
+  start once let go of, instant (same window) within 30 s. The flyout's let-go was kept: a
+  tray click after 30 s idle costs ~0.3 s, and keeping it would hold ~170 MB PSS (a second web
+  process) for the rest of the run after a single use (312 MB PSS with the flyout kept vs
+  143 MB after it's let go, measured with the main window never opened).
+- These are Xvfb numbers (software rendering); a real desktop and WebView2 on Windows will
   differ and must be measured there.
 
-**Item 15: CPU PASS; memory PASS only in the tray before the window is first opened, FAIL
-otherwise (a decision for the owner, below).**
+**Item 15: CPU PASS. Memory: PASS in the tray before the window is first opened; headless
+accepted by the owner (half the private memory, 6–8 MB more RSS); after the window has been
+used, 1.6× the Python app's PSS once it's let go of, ~4× while it's open (WebKit). Decided as
+below; check the numbers on Windows and a real desktop.**
 
 ## Fixes made during this check
 
@@ -297,22 +331,36 @@ otherwise (a decision for the owner, below).**
   deadlock on Windows when it runs inside an event handler, and the tray's click and menu
   handlers are where the flyout was made. The tray's "Update to x.y.z" on a build that can't
   update itself opens a new window straight on the Updates page. UI test for the page address.
+- **ca19d94** When the console says `RESTART`, the app drops the link at once and searches
+  again after 2 s (then every 3 s): a USB-serial console that reboots quickly is synced
+  again (item 2). The connection chip and Console page say "The console is restarting…"
+  while it's away.
+- **b082683** Closed windows (main window and flyout) are destroyed 30 s after they were
+  hidden unless shown again; Tauri doesn't quit when its last window goes; the main window
+  comes back on the page it had open; `malloc_trim` afterwards on Linux (item 15).
+- **2875fc6** An app shown on a fader before it ever ran (not running, not known yet) had "no
+  icon" kept for the whole run, so it never got its icon once it started. A rerun of the
+  scripted scenario hit this for Spotify and Discord because the console was found before
+  the first audio read. Such an app is now looked up again, once, when it has an icon source.
+  (The Python app has the same rule; its slower start hides it.)
+- **10c4f7d** The first search for the console waits for the first audio read (2 s at most),
+  so the console is no longer first shown an idle master and "not running" apps.
 - **28e3f6f** The pretend MPRIS player says `CanControl`/`CanPlay`/… so `playerctl` (and so
   the Python app's media buttons) work against it too.
 
-## Open items for the owner to decide
+## Open items
 
-1. **Memory once the window has been opened** (item 15): keep the WebKit window hidden (fast
-   reopen, ~350 MB PSS here), destroy it on close (~150 MB PSS here, slower reopen, the page
-   resets to Faders), or accept that the window costs more than the Qt one. Measure on Windows
-   (WebView2) and a real Linux desktop before deciding; the spec's "memory under the Python
-   app's" can't be met with a WebKit window open.
-2. **Headless memory**: 6–8 MB more RSS/PSS than Python (clean library pages), half the
-   private memory. Accept, or count it as a fail.
-3. **Quick console reboot on a USB-serial port** (item 2): neither app re-sends anything if
-   the console answers pings again within 6 s after `RESTART`. Possible fixes: treat `RESTART`
-   as "drop the link in a few seconds", or have the firmware say `HELLO` at boot. Check how
-   long a real board takes first.
+The three items from the first round are decided:
+
+1. **Memory once the window has been opened:** decided: let the window go 30 s after it's
+   closed (done in b082683). What remains above the Python app (~135 vs 84 MB PSS after use,
+   ~360 MB while the window is open) is WebKit's; re-measure on Windows (WebView2) and a real
+   Linux desktop. If the 0.3 s flyout reopen after 30 s idle feels slow on real hardware, keep
+   the flyout alive (one line in `hide_flyout`), at ~170 MB PSS more after its first use.
+2. **Headless memory:** accepted by the owner.
+3. **Quick console reboot on a USB-serial port:** fixed in the app (ca19d94); check on a real
+   CH340 board that the console comes back with its faders after switching its main screen
+   (hardware list, item 12).
 
 ## Known differences from the Python app
 
@@ -335,9 +383,15 @@ Collected from the code, the README and these runs, so they're in one place.
   its own player and skips players that don't say `CanControl`.
 - **D-Bus through the `dbus` crate (libdbus)** instead of `zbus` (MPRIS covers, media
   buttons, tray check, Bluetooth via btleplug/BlueZ).
-- **At connect** the Rust app can send `CLR 1–4` before its first audio read is in (it
-  connects faster), then the real `CH` lines a moment later; the Python app's slower start
-  usually hides the same order. The console ends in the same state.
+- **`RESTART` drops the link at once** (since ca19d94) and the console is searched for again
+  after 2 s; the Python app keeps the link and relies on the 6 s silence limit, so it never
+  re-syncs a console that reboots within 6 s.
+- **Closed windows are destroyed after 30 s** (since b082683) and made again when needed, on
+  the page they had open; the Python app keeps its hidden Qt window.
+- **An app shown before it ever ran gets its icon once it runs** (since 2875fc6); the Python
+  app keeps "no icon" for such an app until it restarts.
+- **The first search waits for the first audio read** (since 10c4f7d, 2 s at most); the
+  Python app starts both at once and its slower start usually puts the audio first.
 - **Master slider in the window/flyout** sends `VOL n` again when released on the value it
   already sent (harmless).
 - **The main window is made on first show** (since f466609); the Python app does the same
@@ -348,7 +402,7 @@ Collected from the code, the README and these runs, so they're in one place.
   `x.y.z-dev`); release builds are `x.y.z` in both.
 - **Shared with the Python app (not differences, but surprising):** `--usb PORT` / `--ble ADDR`
   are saved into `config.json`; the Smart home area list ticks follow `hiddenAreas`, not the
-  `AREA` lines' hidden flag; a quick reboot on a kept USB-serial port isn't noticed.
+  `AREA` lines' hidden flag.
 
 ## Still to check on real hardware
 
@@ -400,8 +454,9 @@ In order: what has never run at all and would block the switch-over first.
     console's screens must not restart); the other board is probed at most 3 times, then left
     alone until unplugged. Then the ESP32-S3's own USB port.
 12. **Connect, unplug, plug in, restart.** Unplug and replug USB; switch the main screen in
-    the Console page (console restarts); for a USB-serial board, note how long the reboot takes
-    and whether the faders come back (see open item 3).
+    the Console page (console restarts): the status shows "The console is restarting…", then
+    the faders, names and icons come back within a few seconds, on the ESP32-S3 port and on a
+    USB-serial board (where the Python app would leave them blank), and over Bluetooth.
 13. **Motor faders and knob.** Move a fader by hand while the app runs (no fighting, the app's
     volume follows); change the volume on the PC (the motor moves); knob turn/press+turn/click,
     both knob modes, buttons 1–4 and 5+.
