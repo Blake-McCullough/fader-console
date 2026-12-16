@@ -1,0 +1,75 @@
+# PC app, Rust + Tauri version (in progress)
+
+The next version of the PC app: a Rust core with a web front end, built with Tauri 2. It will
+replace the Python app in [`pc/`](../pc) once it does everything that one does. Until then the
+releases still ship the Python app, and the builds from this folder are test downloads only.
+
+| Folder | Contents |
+|---|---|
+| `src-tauri/` | The Rust crate (`fader-console`): command line, engine, console link, audio |
+| `ui/` | The windows' front end: Svelte 5 + TypeScript + Vite, tested with Vitest |
+
+## What you need
+
+- Rust (stable, 1.85 or newer) and Node.js 22.
+- **Linux:** Tauri's system libraries. On Debian/Ubuntu:
+  `sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev`
+- **Windows:** the Microsoft C++ build tools and the WebView2 runtime (built into Windows 11).
+
+## Build and run
+
+```
+cd app/ui
+npm ci                 # once, and after package-lock.json changes
+npm run build          # the Rust build embeds ui/dist, so build it first
+
+cd ../src-tauri
+cargo build
+./target/debug/fader-console --version
+./target/debug/fader-console --diagnose
+```
+
+A plain `cargo build` loads the window from the Vite dev server, so for the window use
+`npx --prefix ../ui tauri dev` (starts the dev server too). A full release build, as CI makes it:
+
+```
+cd app/src-tauri
+npx --prefix ../ui tauri build --no-bundle               # target/release/fader-console (FaderConsole.exe on Windows)
+npx --prefix ../ui tauri build --bundles appimage        # Linux AppImage
+```
+
+## Version
+
+The version comes from the repository's [`VERSION`](../VERSION) file and is baked in when the
+Rust crate is built (`build.rs`). CI sets `FADER_CONSOLE_VERSION` to `x.y.z` for a release and
+to `x.y.z-dev+<7-char sha>` for every other build. A local build is `x.y.z-dev+<sha of HEAD>`.
+The version in `Cargo.toml` (0.0.0) isn't used.
+
+## Test
+
+```
+cd app/ui && npm run check && npm test
+cd app/src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+```
+
+`cargo test` also runs the built binary with `--version` and `--diagnose`, with no display,
+the way CI's smoke test and the self-updater do.
+
+The workflow [`.github/workflows/app.yml`](../.github/workflows/app.yml) runs all of this on
+Windows and Linux for every change under `app/`, then builds `FaderConsole.exe` (artifact
+`app-windows`) and the AppImage `fader-console-x86_64` (artifact `app-linux`, built on
+Ubuntu 22.04 so it runs on older distros), and checks that `--version` prints the version and
+`--diagnose` reports nothing as `FAILED`.
+
+## Command line
+
+The same flags as the Python app: `--version`, `--background`, `--no-tray` / `--headless`,
+`--usb [PORT]`, `--ble [ADDRESS]`, `--list`, `--apps`, `--diagnose [FILE]`, `--quit`,
+`-v` / `--verbose`. So far `--version` and `--diagnose` work; the others are accepted and say
+they aren't implemented yet.
+
+## Notes
+
+- Tauri only accepts letters, digits, `-` and `.` in its app identifier, so `tauri.conf.json`
+  uses `io.github.blake-mccullough.fader-console`. The Linux desktop file and icon are meant to
+  keep the Python app's name, `io.github.blake_mccullough.fader_console`, when packaging is done.
