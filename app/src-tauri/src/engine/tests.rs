@@ -400,6 +400,99 @@ async fn restart_over_bluetooth_drops_the_link_too() {
     assert_eq!(con.drain()[0], format!("HELLO FaderConsoleApp {VERSION}"));
 }
 
+/// The audio of `inner`, read slowly (as a sound server that takes a while to answer).
+struct SlowAudio(FakeAudio, std::time::Duration);
+
+impl AudioBackend for SlowAudio {
+    fn sessions(&mut self) -> Result<Vec<Session>, AudioError> {
+        std::thread::sleep(self.1);
+        self.0.sessions()
+    }
+    fn set_volume(&mut self, key: &str, volume: f64) -> Result<(), AudioError> {
+        self.0.set_volume(key, volume)
+    }
+    fn set_mute(&mut self, key: &str, muted: bool) -> Result<(), AudioError> {
+        self.0.set_mute(key, muted)
+    }
+}
+
+/// The engine with its audio read on a thread, `delay` per read, real time.
+fn start_slow_audio(delay: std::time::Duration) -> H {
+    let dir = tempfile::tempdir().unwrap();
+    let config = Config::load_from(&dir.path().join("config.json"));
+    let world = World {
+        usb: Some("COM5".into()),
+        ..World::default()
+    };
+    let audio = FakeAudio::new([
+        Session::new(MASTER, "Master", 0.5, false),
+        Session::new("spotify", "Spotify", 0.8, false),
+    ]);
+    let slow = SlowAudio(audio.clone(), delay);
+    let (ends_tx, ends) = mpsc::unbounded_channel();
+    let connector = Arc::new(FakeConnector {
+        world: Mutex::new(world),
+        ends: ends_tx,
+    });
+    let events = Arc::new(Recorder::default());
+    let (covers, covers_rx) = mpsc::unbounded_channel();
+    let (engine, task) = super::start(Options {
+        config,
+        audio: AudioSource::Thread(AudioThread::start(move || Box::new(slow))),
+        audio_name: "fake".into(),
+        connector: connector.clone(),
+        events: events.clone(),
+        icons: IconWorker::Inline(Arc::new(|_| None)),
+        media: None,
+        version: VERSION.into(),
+        covers: Some(covers_rx),
+        updates: None,
+        autostart: None,
+    });
+    H {
+        engine,
+        task,
+        connector,
+        ends,
+        audio,
+        events,
+        dir,
+        covers,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_search_waits_for_the_first_audio_read() {
+    // so a console found at once isn't first shown an idle master and empty faders
+    let mut h = start_slow_audio(Duration::from_millis(400));
+    let t0 = std::time::Instant::now();
+    let mut con = h.link().await;
+    assert!(
+        t0.elapsed() >= Duration::from_millis(350),
+        "searched before the audio was read"
+    );
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let lines = con.drain();
+    let ch: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.starts_with("CH ") || l.starts_with("CLR "))
+        .collect();
+    assert_eq!(ch[0], "CH 1 - 80 0 Spotify", "{lines:?}");
+    assert!(!lines.iter().any(|l| l.starts_with("CLR 1")), "{lines:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_search_waits_at_most_2_s_for_the_audio() {
+    let mut h = start_slow_audio(Duration::from_secs(5));
+    let t0 = std::time::Instant::now();
+    let _con = h.link().await;
+    let waited = t0.elapsed();
+    assert!(
+        waited >= Duration::from_millis(1900) && waited < Duration::from_secs(4),
+        "{waited:?}"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn console_lines_reach_the_controller() {
     let mut h = start(|_, w| w.usb = Some("COM5".into()));

@@ -49,6 +49,9 @@ pub const AFTER_LOST: Duration = Duration::from_secs(1);
 /// Pause after the console said `RESTART` before searching again. The firmware restarts 0.8 s
 /// after saying it; searching sooner could find the old firmware still answering.
 pub const AFTER_RESTART: Duration = Duration::from_secs(2);
+/// The first search waits for the first audio read (so the console isn't first shown faders
+/// with nothing playing), but no longer than this.
+pub const FIRST_SEARCH_LATEST: Duration = Duration::from_secs(2);
 pub const USB_CHECK_WHILE_BLE: Duration = Duration::from_secs(15);
 /// Over Bluetooth, at most one song cover picture this often.
 pub const BLE_ART_GAP: Duration = Duration::from_secs(1);
@@ -452,6 +455,8 @@ struct Engine {
     published: Option<Snapshot>,
     screens_published: u64,
     stopping: bool,
+    /// The first audio read is in (the first search waits for it).
+    first_read: bool,
 }
 
 impl Engine {
@@ -524,11 +529,13 @@ impl Engine {
             published: None,
             screens_published: 0,
             stopping: false,
+            first_read: false,
         }
     }
 
     async fn run(mut self) {
-        self.start_search();
+        // the first search starts once the first audio read is in, or after 2 s at the latest
+        self.retry_at = Some(Instant::now() + FIRST_SEARCH_LATEST);
         while !self.stopping {
             let event = self.next_event().await;
             self.handle(event).await;
@@ -584,6 +591,7 @@ impl Engine {
             Event::Polled(result) => {
                 self.c.refresh_with(result);
                 self.schedule_poll();
+                self.first_read_done();
             }
             Event::Icon(Some((key, info))) => self.c.icon_loaded(&key, info),
             Event::Icon(None) => {}
@@ -695,7 +703,14 @@ impl Engine {
             None => {
                 self.c.refresh();
                 self.schedule_poll();
+                self.first_read_done();
             }
+        }
+    }
+
+    fn first_read_done(&mut self) {
+        if !std::mem::replace(&mut self.first_read, true) {
+            self.start_search();
         }
     }
 
