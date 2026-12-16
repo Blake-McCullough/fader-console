@@ -114,6 +114,20 @@ FADER_CONSOLE_FAKE_AUDIO=1 cargo run -- --no-tray -v --usb /dev/pts/3   # anothe
 cargo run -- --quit                               # a third: stops it
 ```
 
+## The windows and the tray
+
+- **Main window** (design A): Faders, Collections, Joined apps, Apps, Console, Updates.
+  Closing it hides it; the app keeps running in the tray. Without a tray (e.g. GNOME without
+  the AppIndicator extension) the window opens at start and starting the app again shows it.
+- **Tray flyout** (design C): the same front end at `index.html?view=flyout`, a frameless
+  window fitted to its content. Windows: left-click the tray icon. Linux: "Quick controls"
+  in the tray menu. Esc or clicking elsewhere closes it.
+- The front end only sends commands (`ui/src/lib/api.ts`) and draws the engine's `state` and
+  `screens` events; it never writes `config.json`.
+- To work on the windows without the app, `cd ui && npm run dev` and open
+  `http://localhost:5173/mock.html` (or `/mock.html?view=flyout`): the windows against
+  made-up state (`ui/src/dev/`, not part of the build).
+
 ## Audio, icons and media keys
 
 - **Windows:** the default output device's volume is the master; every audio session is one
