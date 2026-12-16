@@ -34,15 +34,17 @@ unicode-normalization = "0.1"
 base64 = "0.23"
 log = "0.4"
 indexmap = { version = "2", features = ["serde"] }
-tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "sync", "time", "signal"] }
 tracing = "0.1.45"
 tracing-appender = "0.2.6"
 futures = "0.3.34"
 uuid = "1.26.1"
-tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt", "std", "tracing-log", "smallvec"] }
+tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt", "std", "tracing-log", "smallvec", "time", "local-time"] }
 btleplug = "0.13.6"
+time = { version = "0.3.55", features = ["macros", "formatting", "local-offset"] }
 
 [target.'cfg(windows)'.dependencies]
+socket2 = { version = "0.6.7", features = ["all"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
 
 [target."cfg(unix)".dependencies]
