@@ -131,16 +131,21 @@ fn quit_with_nothing_running_fails() {
 }
 
 #[test]
-fn apps_says_there_is_no_audio_backend_yet() {
+fn apps_lists_the_audio_sessions() {
     let dir = tempfile::tempdir().unwrap();
     let out = isolated(dir.path(), &instance_name())
         .arg("--apps")
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(1));
-    assert!(String::from_utf8(out.stderr)
-        .unwrap()
-        .contains("no audio backend in this build yet"));
+    // the system's audio: a table, or (no sound server / output device here) why not
+    if out.status.success() {
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.starts_with("key "), "{text}");
+    } else {
+        assert_eq!(out.status.code(), Some(1));
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(err.contains("can't read the audio"), "{err}");
+    }
 
     let out = isolated(dir.path(), &instance_name())
         .arg("--apps")

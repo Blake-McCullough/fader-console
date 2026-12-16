@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::audio::thread::AudioThread;
-use crate::audio::{self, AudioBackend, NoAudio, Session};
+use crate::audio::{self, AudioBackend, Session};
 use crate::cli::Args;
 use crate::config::{self, Config};
 use crate::engine::{self, AudioSource, Command, EngineHandle, Events, IconWorker, Options};
@@ -17,8 +17,7 @@ use crate::{logging, version};
 
 /// Set by the self-updater when it starts the new version: wait for the old one's lock.
 pub const RESTARTED_ENV: &str = "FADER_CONSOLE_RESTARTED";
-/// Use made-up audio instead of the system's (for trying the app out; until the real backends
-/// exist, the only way to see faders with something on them).
+/// Use made-up audio instead of the system's (for trying the app out).
 pub const FAKE_AUDIO_ENV: &str = "FADER_CONSOLE_FAKE_AUDIO";
 
 fn fake_audio_wanted() -> bool {
@@ -34,10 +33,16 @@ fn audio_source() -> (AudioSource, String) {
             format!("fake ({FAKE_AUDIO_ENV})"),
         );
     }
-    log::warn!("{}: volumes are not read or changed", audio::NO_BACKEND);
+    if audio::BACKEND_NAME == "none" {
+        log::warn!("{}: volumes are not read or changed", audio::NO_BACKEND);
+        return (
+            AudioSource::Thread(AudioThread::start(|| Box::new(audio::NoAudio))),
+            format!("none ({})", audio::NO_BACKEND),
+        );
+    }
     (
-        AudioSource::Thread(AudioThread::start(|| Box::new(NoAudio))),
-        format!("none ({})", audio::NO_BACKEND),
+        AudioSource::Thread(AudioThread::start(audio::system_backend)),
+        audio::BACKEND_NAME.to_string(),
     )
 }
 
@@ -93,20 +98,21 @@ pub fn apps_table(sessions: &[Session]) -> String {
 
 /// `--apps`: prints every audio session.
 pub fn list_apps() -> ExitCode {
-    if !fake_audio_wanted() {
-        eprintln!(
-            "fader-console: {} (set {FAKE_AUDIO_ENV}=1 to see made-up apps)",
-            audio::NO_BACKEND
-        );
-        return ExitCode::FAILURE;
-    }
-    match audio::demo_audio().sessions() {
+    let sessions = if fake_audio_wanted() {
+        audio::demo_audio().sessions().map_err(|e| e.to_string())
+    } else {
+        audio::read_once()
+    };
+    match sessions {
         Ok(sessions) => {
             print!("{}", apps_table(&sessions));
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("fader-console: {e}");
+            eprintln!(
+                "fader-console: can't read the audio ({}): {e}",
+                audio::BACKEND_NAME
+            );
             ExitCode::FAILURE
         }
     }

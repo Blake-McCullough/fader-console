@@ -1,7 +1,10 @@
-//! What the controller needs from the operating system's audio. The Windows and Linux backends
-//! come later; [`FakeAudio`] stands in for them in tests.
+//! What the controller needs from the operating system's audio: the Windows backend (Core
+//! Audio) and the Linux one (PulseAudio / PipeWire), and [`FakeAudio`] for tests.
 
+#[cfg(target_os = "linux")]
+pub mod linux;
 pub mod thread;
+pub mod windows;
 
 use indexmap::IndexMap;
 use serde::Serialize;
@@ -139,13 +142,40 @@ impl AudioBackend for FakeAudio {
     }
 }
 
-/// Stands in for the OS audio until this build has a backend for it: no sessions, and changing
+/// Stands in for the OS audio where this build has no backend for it: no sessions, and changing
 /// a volume fails.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoAudio;
 
 /// What [`NoAudio`] says when asked to change something.
-pub const NO_BACKEND: &str = "no audio backend in this build yet";
+pub const NO_BACKEND: &str = "no audio backend for this system";
+
+/// The name of this system's audio backend, as the snapshot and `--diagnose` show it.
+pub const BACKEND_NAME: &str = if cfg!(windows) {
+    "Windows Core Audio"
+} else if cfg!(target_os = "linux") {
+    "PulseAudio"
+} else {
+    "none"
+};
+
+/// This system's audio backend. Make it on the thread that will use it (COM on Windows).
+pub fn system_backend() -> Box<dyn AudioBackend> {
+    #[cfg(windows)]
+    return Box::new(windows::WindowsAudio::new());
+    #[cfg(target_os = "linux")]
+    return Box::new(linux::LinuxAudio::new());
+    #[cfg(not(any(windows, target_os = "linux")))]
+    Box::new(NoAudio)
+}
+
+/// Reads this system's audio once, saying why it can't (for `--diagnose` and `--apps`).
+pub fn read_once() -> Result<Vec<Session>, String> {
+    #[cfg(target_os = "linux")]
+    return linux::LinuxAudio::new().check();
+    #[cfg(not(target_os = "linux"))]
+    system_backend().sessions().map_err(|e| e.to_string())
+}
 
 impl AudioBackend for NoAudio {
     fn sessions(&mut self) -> Result<Vec<Session>, AudioError> {

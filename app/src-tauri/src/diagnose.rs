@@ -39,8 +39,9 @@ pub struct Findings {
     pub serial: Result<Vec<Port>, String>,
     pub bluetooth: Check,
     pub webview: (String, Check),
-    /// Keys of the audio channels found; `None` when there's no audio backend to ask.
-    pub audio_channels: Option<Vec<String>>,
+    /// Keys of the audio channels found, or why none could be read (no sound server or output
+    /// device here: not a failure of the build).
+    pub audio_channels: Result<Vec<String>, String>,
 }
 
 impl Findings {
@@ -50,11 +51,12 @@ impl Findings {
             version: version::VERSION.to_string(),
             build: build_line(),
             settings: config::config_path(),
-            audio_backend: (audio_backend_name().to_string(), Check::NotBuilt),
+            audio_backend: (crate::audio::BACKEND_NAME.to_string(), audio_backend()),
             serial: serial_ports(),
             bluetooth: bluetooth(),
             webview: (webview_name().to_string(), webview()),
-            audio_channels: None,
+            audio_channels: crate::audio::read_once()
+                .map(|sessions| sessions.into_iter().map(|s| s.key).collect()),
         }
     }
 
@@ -77,8 +79,8 @@ impl Findings {
         let (webview_name, webview) = &self.webview;
         lines.push(piece(&format!("webview ({webview_name})"), webview));
         lines.push(match &self.audio_channels {
-            None => "audio channels: none (no audio backend in this build yet)".to_string(),
-            Some(keys) => format!("audio channels: {}: {}", keys.len(), keys.join(", ")),
+            Ok(keys) => format!("audio channels: {}: {}", keys.len(), keys.join(", ")),
+            Err(why) => format!("audio channels: unavailable ({})", one_line(why)),
         });
         if let Ok(ports) = &self.serial {
             let listed: Vec<String> = ports
@@ -132,12 +134,18 @@ fn build_line() -> String {
     )
 }
 
-fn audio_backend_name() -> &'static str {
-    if cfg!(windows) {
-        "Windows Core Audio"
-    } else {
-        "PulseAudio"
-    }
+/// The audio backend is built in (its library loaded, or the app wouldn't have started); whether
+/// there is a sound server or output device here is what the channels line says.
+fn audio_backend() -> Check {
+    #[cfg(target_os = "linux")]
+    return Check::Ok(format!(
+        "libpulse {}",
+        crate::audio::linux::library_version()
+    ));
+    #[cfg(windows)]
+    return Check::Ok(String::new());
+    #[cfg(not(any(windows, target_os = "linux")))]
+    Check::NotBuilt
 }
 
 fn webview_name() -> &'static str {
@@ -247,7 +255,7 @@ mod tests {
             serial: Ok(vec![]),
             bluetooth: Check::NotBuilt,
             webview: ("WebKitGTK".into(), Check::Ok("2.44.0".into())),
-            audio_channels: None,
+            audio_channels: Err("can't reach the sound server: Connection refused".into()),
         }
     }
 
@@ -267,7 +275,9 @@ mod tests {
         assert!(text.contains("serial ports: ok\n"));
         assert!(text.contains("webview (WebKitGTK): ok (2.44.0)\n"));
         assert!(text.contains("settings: /home/b/.config/fader-console/config.json\n"));
-        assert!(text.contains("audio channels: none (no audio backend in this build yet)\n"));
+        assert!(text.contains(
+            "audio channels: unavailable (can't reach the sound server: Connection refused)\n"
+        ));
         assert!(text.contains("serial ports found: none\n"));
     }
 
@@ -315,9 +325,13 @@ mod tests {
     fn audio_channels_are_listed_once_there_is_a_backend() {
         let mut f = findings();
         f.audio_backend.1 = Check::Ok(String::new());
-        f.audio_channels = Some(vec!["master".into(), "firefox".into()]);
+        f.audio_channels = Ok(vec!["master".into(), "firefox".into()]);
         let text = f.render();
         assert!(text.contains("audio backend (PulseAudio): ok\n"));
+        f.audio_backend.1 = Check::Ok("libpulse 16.1.0".into());
+        assert!(f
+            .render()
+            .contains("audio backend (PulseAudio): ok (libpulse 16.1.0)\n"));
         assert!(text.contains("audio channels: 2: master, firefox\n"));
     }
 
@@ -328,6 +342,12 @@ mod tests {
         // Bluetooth is built in; a machine without an adapter isn't a failure
         assert!(matches!(f.bluetooth, Check::Ok(_)), "{:?}", f.bluetooth);
         assert!(f.settings.ends_with("config.json"));
+        // the backend is built in; a machine without sound isn't a failure either
+        assert!(
+            matches!(f.audio_backend.1, Check::Ok(_)),
+            "{:?}",
+            f.audio_backend
+        );
         let text = f.render();
         assert_eq!(
             text.lines().next().unwrap(),
