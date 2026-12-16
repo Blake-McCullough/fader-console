@@ -41,7 +41,7 @@ pub const WEB_SIZE: u32 = 128;
 pub const CACHE_SIZE: usize = 32;
 
 /// One song cover, ready for the console and the window.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Cover {
     /// 16 hex characters of the SHA-1 of the console's pixels: the same picture has the same id.
     pub id: String,
@@ -49,6 +49,12 @@ pub struct Cover {
     pub pixels: Arc<Vec<u8>>,
     /// PNG for the window (up to 128x128).
     pub png: Arc<Vec<u8>>,
+}
+
+impl std::fmt::Debug for Cover {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Cover({})", self.id)
+    }
 }
 
 impl PartialEq for Cover {

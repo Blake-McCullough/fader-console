@@ -414,6 +414,45 @@ mod tests {
         assert!(w.cover("data:image/png;base64,AAAA").is_none());
     }
 
+    #[test]
+    fn the_cover_is_always_the_players_current_art() {
+        let dir = tempfile::tempdir().unwrap();
+        let picture = |name: &str, rgb: [u8; 3]| {
+            let path = dir.path().join(name);
+            let img =
+                image::RgbaImage::from_pixel(64, 64, image::Rgba([rgb[0], rgb[1], rgb[2], 255]));
+            std::fs::write(&path, crate::icons::png(&img)).unwrap();
+            (
+                format!("file://{}", path.display()),
+                Cover::from_image(&img),
+            )
+        };
+        let (red_url, red) = picture("red.png", [220, 0, 0]);
+        let (blue_url, blue) = picture("blue.png", [0, 0, 220]);
+        let mut w = Watcher::default();
+        let state = |w: &mut Watcher, status: &str, url: &str| {
+            w.players.insert(
+                "org.mpris.MediaPlayer2.spotify".into(),
+                Player {
+                    owner: ":1.1".into(),
+                    keys: vec!["spotify".into()],
+                    playback: playback(status),
+                    art_url: Some(url.to_string()),
+                },
+            );
+            w.covers().get("spotify").cloned()
+        };
+        assert_eq!(state(&mut w, "Playing", &red_url), Some(red.clone()));
+        assert_eq!(state(&mut w, "Playing", &blue_url), Some(blue.clone()));
+        // stopped: none; the art changes while stopped; playing again: the new art
+        assert_eq!(state(&mut w, "Stopped", &blue_url), None);
+        assert_eq!(state(&mut w, "Stopped", &red_url), None);
+        assert_eq!(state(&mut w, "Playing", &red_url), Some(red.clone()));
+        // paused: the next track's art shows while paused
+        assert_eq!(state(&mut w, "Paused", &red_url), Some(red.clone()));
+        assert_eq!(state(&mut w, "Paused", &blue_url), Some(blue.clone()));
+    }
+
     /// Runs the watcher against a pretend MPRIS player on a private session bus. Needs
     /// `dbus-daemon`: `cargo test --lib live_mpris -- --ignored`.
     #[test]
@@ -476,6 +515,53 @@ mod tests {
         let back = next(&mut rx);
         let c = back.iter().find(|(k, _)| k == "spotify").unwrap().1.clone();
         assert_eq!(c.unwrap(), Cover::from_image(&img2));
+
+        // waits until spotify's cover is `want` (changes may come in more than one batch)
+        let wait_for = |rx: &mut crate::covers::CoverReceiver, want: Option<&image::RgbaImage>| {
+            let want = want.map(Cover::from_image);
+            let mut now: Option<Cover> = None;
+            let until = Instant::now() + Duration::from_secs(10);
+            loop {
+                while let Ok(u) = rx.try_recv() {
+                    if let Some((_, c)) = u.into_iter().find(|(k, _)| k == "spotify") {
+                        now = c;
+                    }
+                }
+                if now == want {
+                    return;
+                }
+                assert!(
+                    Instant::now() < until,
+                    "spotify's cover is {now:?}, not {want:?}"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let picture = |name: &str, rgb: [u8; 3]| {
+            let path = dir.path().join(name);
+            let img =
+                image::RgbaImage::from_pixel(64, 64, image::Rgba([rgb[0], rgb[1], rgb[2], 255]));
+            std::fs::write(&path, crate::icons::png(&img)).unwrap();
+            (format!("file://{}", path.display()), img)
+        };
+        // paused, the next track: its cover shows while paused
+        let (url3, img3) = picture("three.png", [10, 10, 200]);
+        player.set(|s| s.status = "Paused".into());
+        player.set(|s| s.art_url = Some(url3.clone()));
+        wait_for(&mut rx, Some(&img3));
+        // stopped, a new track is chosen, then it plays (one change straight after the other)
+        player.set(|s| s.status = "Stopped".into());
+        wait_for(&mut rx, None);
+        let (url4, img4) = picture("four.png", [250, 120, 0]);
+        player.set(|s| s.art_url = Some(url4.clone()));
+        player.set(|s| s.status = "Playing".into());
+        wait_for(&mut rx, Some(&img4));
+        // back to an earlier cover (known to the cache) while stopped, then play
+        player.set(|s| s.status = "Stopped".into());
+        wait_for(&mut rx, None);
+        player.set(|s| s.art_url = Some(url.clone()));
+        player.set(|s| s.status = "Playing".into());
+        wait_for(&mut rx, Some(&img));
         // the player closes
         drop(player);
         let closed = next(&mut rx);

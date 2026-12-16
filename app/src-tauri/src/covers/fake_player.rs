@@ -39,7 +39,7 @@ impl FakePlayer {
         let shared = Arc::new(Mutex::new(state));
         let (tx, rx) = mpsc::channel::<PlayerState>();
         let (ready_tx, ready) = mpsc::channel::<Result<(), String>>();
-        let mine = shared.clone();
+        let answers = shared.clone();
         let bus_name = format!("{}{name}", super::MPRIS_PREFIX);
         let thread = std::thread::spawn(move || {
             let conn = match Connection::new_session()
@@ -51,7 +51,6 @@ impl FakePlayer {
                     return;
                 }
             };
-            let answers = mine.clone();
             conn.start_receive(
                 MatchRule::new_method_call(),
                 Box::new(move |msg, conn| {
@@ -67,7 +66,6 @@ impl FakePlayer {
                 }
                 match rx.try_recv() {
                     Ok(new) => {
-                        *mine.lock().unwrap() = new.clone();
                         let changed = player_props(&new);
                         if let Ok(sig) = Message::new_signal(
                             PATH,
@@ -93,10 +91,14 @@ impl FakePlayer {
         })
     }
 
-    /// Changes the player's state and says so on the bus.
+    /// Changes the player's state and says so on the bus. The change is made here, at once, so
+    /// changes made one straight after the other all count (each starts from the one before).
     pub fn set(&self, change: impl FnOnce(&mut PlayerState)) {
-        let mut state = self.state.lock().unwrap().clone();
-        change(&mut state);
+        let state = {
+            let mut shared = self.state.lock().unwrap();
+            change(&mut shared);
+            shared.clone()
+        };
         if let Some(tx) = &self.changes {
             let _ = tx.send(state);
         }
