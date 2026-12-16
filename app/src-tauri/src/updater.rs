@@ -136,6 +136,14 @@ pub fn appimage() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// The folder an AppImage was started from (`$OWD`; its own process starts in the AppImage).
+pub fn callers_folder() -> Option<PathBuf> {
+    appimage()?;
+    std::env::var_os("OWD")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
 /// Only release builds replace themselves, and on Linux only the AppImage (a distro package or
 /// a build from source updates through the package manager or git).
 pub fn can_install() -> bool {
@@ -626,6 +634,10 @@ pub fn restart(exe: &Path) {
     clean_env(&mut cmd);
     // the new copy waits for this one to let go
     cmd.env(crate::app::RESTARTED_ENV, "1");
+    // not inside this AppImage, which goes away when this copy ends
+    if let Some(owd) = callers_folder() {
+        cmd.current_dir(owd);
+    }
     cmd.stdin(Stdio::null());
     #[cfg(unix)]
     {
@@ -738,6 +750,9 @@ impl UpdateBackend for GitHub {
 pub fn open_in_browser(url: &str) -> Result<(), String> {
     if appimage().is_some() {
         let mut cmd = Command::new("xdg-open");
+        if let Some(owd) = callers_folder() {
+            cmd.current_dir(owd);
+        }
         cmd.arg(url)
             .stdin(Stdio::null())
             .stdout(Stdio::null())

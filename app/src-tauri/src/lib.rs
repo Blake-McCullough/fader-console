@@ -34,14 +34,6 @@ pub fn main() -> ExitCode {
     // Started by the Python app's updater (its last release installing this one): its unpacked
     // libraries are still in LD_LIBRARY_PATH. Start again without them.
     updater::leave_pyinstaller_env();
-    // The AppImage starts the app inside its own (read-only) folder; go back to the folder it
-    // was started from, so relative paths (`--diagnose diag.txt`) mean what they say.
-    #[cfg(target_os = "linux")]
-    if std::env::var_os("APPIMAGE").is_some() {
-        if let Some(owd) = std::env::var_os("OWD") {
-            let _ = std::env::set_current_dir(owd);
-        }
-    }
     let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
     // The Windows release build is a windowed program with nowhere to print; borrow the
     // terminal it was started from, if any, so --version, --help and errors show up there.
@@ -58,7 +50,19 @@ pub fn main() -> ExitCode {
         }
     };
 
-    match args.action() {
+    let action = args.action();
+    // The AppImage starts the app inside its own (read-only) folder, `$APPDIR/usr`. The window
+    // needs it there (the bundled WebKit finds its helper programs from it), but the one-shot
+    // actions go back to the folder they were started from, so relative paths
+    // (`--diagnose diag.txt`) mean what they say.
+    #[cfg(target_os = "linux")]
+    if !matches!(action, Action::Run) {
+        if let Some(owd) = updater::callers_folder() {
+            let _ = std::env::set_current_dir(owd);
+        }
+    }
+
+    match action {
         Action::Version => {
             println!("{}", version::VERSION);
             ExitCode::SUCCESS
