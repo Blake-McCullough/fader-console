@@ -674,7 +674,8 @@ pub trait UpdateBackend: Send + Sync + 'static {
     fn can_install(&self) -> bool;
     /// Opens the release page.
     fn open_page(&self, url: &str) -> Result<(), String>;
-    /// Install an update as soon as a check finds it (`FADER_CONSOLE_INSTALL_UPDATE`).
+    /// Install an update as soon as a check finds it (`FADER_CONSOLE_INSTALL_UPDATE`; only in
+    /// a build that can install updates).
     fn install_when_found(&self) -> bool {
         false
     }

@@ -958,7 +958,10 @@ impl Engine {
                 for tx in u.waiting.drain(..) {
                     let _ = tx.send(Ok(Value::Null));
                 }
-                let now = u.backend.as_ref().is_some_and(|b| b.install_when_found())
+                let now = u
+                    .backend
+                    .as_ref()
+                    .is_some_and(|b| b.install_when_found() && b.can_install())
                     && u.info.as_ref().is_some_and(|i| i.newer);
                 if now {
                     log::info!("installing the update at once ({})", updater::INSTALL_ENV);

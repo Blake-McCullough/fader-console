@@ -1296,6 +1296,7 @@ struct FakeUpdates {
     can_install: bool,
     opened: Mutex<Vec<String>>,
     steps: Mutex<Option<mpsc::UnboundedReceiver<Step>>>,
+    install_when_found: bool,
 }
 
 impl UpdateBackend for FakeUpdates {
@@ -1330,6 +1331,10 @@ impl UpdateBackend for FakeUpdates {
     fn open_page(&self, url: &str) -> Result<(), String> {
         self.opened.lock().unwrap().push(url.into());
         Ok(())
+    }
+
+    fn install_when_found(&self) -> bool {
+        self.install_when_found
     }
 }
 
@@ -1693,4 +1698,34 @@ async fn start_at_log_in_where_it_cant_be_changed() {
     assert!(h.call(Command::SetAutostart { on: true }).await.is_err());
     // and without an updater, nothing is checked
     assert!(h.call(Command::CheckUpdates).await.is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn install_update_env_installs_at_once_only_where_it_can() {
+    // a dev build: no release page popping up after every check
+    let fake = Arc::new(FakeUpdates {
+        install_when_found: true,
+        ..FakeUpdates::default()
+    });
+    *fake.answer.lock().unwrap() = Some(release("0.5.0", "https://example.invalid/r"));
+    let h = start_updates(&fake, |_, _| {});
+    h.call(Command::CheckUpdates).await.unwrap();
+    assert!(fake.opened.lock().unwrap().is_empty());
+    assert_eq!(update_view(&h).await["busy"], json!(false));
+    // a build that installs: downloading straight away
+    let fake = Arc::new(FakeUpdates {
+        install_when_found: true,
+        can_install: true,
+        ..FakeUpdates::default()
+    });
+    *fake.answer.lock().unwrap() = Some(release("0.5.0", "https://example.invalid/r"));
+    let (_steps, rx) = mpsc::unbounded_channel();
+    *fake.steps.lock().unwrap() = Some(rx);
+    let h = start_updates(&fake, |_, _| {});
+    h.call(Command::CheckUpdates).await.unwrap();
+    let u = update_view(&h).await;
+    assert_eq!(
+        (u["busy"].clone(), u["message"].clone()),
+        (json!(true), json!("Downloading update…"))
+    );
 }
