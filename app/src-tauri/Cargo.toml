@@ -42,13 +42,13 @@ uuid = "1.26.1"
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt", "std", "tracing-log", "smallvec", "time", "local-time"] }
 btleplug = "0.13.6"
 time = { version = "0.3.55", features = ["macros", "formatting", "local-offset"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "ico"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "ico", "webp"] }
 tauri-plugin-dialog = "2.9"
 
 [target.'cfg(windows)'.dependencies]
 socket2 = { version = "0.6.7", features = ["all"] }
 tauri-winrt-notification = "0.8"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Foundation", "Foundation_Collections", "Media_Control", "Storage_Streams", "Win32_System_WinRT", "Win32_Storage_Packaging_Appx", "Win32_System_Registry"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
 
 [target."cfg(unix)".dependencies]
@@ -58,6 +58,10 @@ libc = "0.2.191"
 dbus = "0.9"
 libpulse-binding = "2.30.1"
 resvg = { version = "0.50.0", default-features = false }
+# Song covers that players give as http(s) addresses. ring rather than aws-lc-rs: no C build tools
+# beyond a C compiler.
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 [dev-dependencies]
 tempfile = "3"

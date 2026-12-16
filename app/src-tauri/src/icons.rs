@@ -280,6 +280,41 @@ pub fn lookup(req: &IconRequest) -> Option<IconInfo> {
 }
 
 #[cfg(test)]
+/// The test pictures of `tests/fixtures/gen_icon_pixels.py`.
+pub(crate) fn test_picture(w: u32, h: u32, seed: u32, alpha: &str) -> RgbaImage {
+    let mut state = seed;
+    let mut rand = move || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        (state >> 24) as u8
+    };
+    let mut img = RgbaImage::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            let (mut r, mut g, mut b, mut a) = (rand(), rand(), rand(), rand());
+            match alpha {
+                "opaque" => a = 255,
+                "mask" | "smooth" => {
+                    let inside = (w / 4..w - w / 4).contains(&x) && (h / 4..h - h / 4).contains(&y);
+                    a = if inside { 255 } else { 0 };
+                    if alpha == "smooth" {
+                        (r, g, b) = (
+                            (x * 255 / w) as u8,
+                            (y * 255 / h) as u8,
+                            (seed * 40 % 256) as u8,
+                        );
+                    }
+                }
+                _ => {}
+            }
+            img.put_pixel(x, y, image::Rgba([r, g, b, a]));
+        }
+    }
+    img
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use base64::Engine as _;
@@ -376,41 +411,6 @@ mod tests {
 
     // ------------------------------------------------ against Pillow
 
-    /// The test pictures of `tests/fixtures/gen_icon_pixels.py`.
-    fn picture(w: u32, h: u32, seed: u32, alpha: &str) -> RgbaImage {
-        let mut state = seed;
-        let mut rand = move || {
-            state ^= state << 13;
-            state ^= state >> 17;
-            state ^= state << 5;
-            (state >> 24) as u8
-        };
-        let mut img = RgbaImage::new(w, h);
-        for y in 0..h {
-            for x in 0..w {
-                let (mut r, mut g, mut b, mut a) = (rand(), rand(), rand(), rand());
-                match alpha {
-                    "opaque" => a = 255,
-                    "mask" | "smooth" => {
-                        let inside =
-                            (w / 4..w - w / 4).contains(&x) && (h / 4..h - h / 4).contains(&y);
-                        a = if inside { 255 } else { 0 };
-                        if alpha == "smooth" {
-                            (r, g, b) = (
-                                (x * 255 / w) as u8,
-                                (y * 255 / h) as u8,
-                                (seed * 40 % 256) as u8,
-                            );
-                        }
-                    }
-                    _ => {}
-                }
-                img.put_pixel(x, y, image::Rgba([r, g, b, a]));
-            }
-        }
-        img
-    }
-
     #[test]
     fn same_pixels_as_the_python_app() {
         let fixture: serde_json::Value =
@@ -435,7 +435,7 @@ mod tests {
             }
             let n = |k: &str| case[k].as_u64().unwrap() as u32;
             let (w, h) = (n("width"), n("height"));
-            let img = picture(w, h, n("seed"), case["alpha"].as_str().unwrap());
+            let img = test_picture(w, h, n("seed"), case["alpha"].as_str().unwrap());
             let what = format!("{w}x{h} {}", case["alpha"]);
             let expected = b64.decode(case["rgb565"].as_str().unwrap()).unwrap();
             let got = to_rgb565(&img);
