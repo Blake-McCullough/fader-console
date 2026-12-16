@@ -235,8 +235,9 @@ fn run_headless(rt: tokio::runtime::Runtime, cfg: Config, mut lock: Instance) ->
         }
         let _ = tokio::time::timeout(Duration::from_secs(5), task).await;
     });
-    lock.release();
     rt.shutdown_timeout(Duration::from_secs(1));
+    // last: `--quit` waits for the lock to go
+    lock.release();
     ExitCode::SUCCESS
 }
 

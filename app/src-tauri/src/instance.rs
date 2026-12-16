@@ -323,9 +323,29 @@ pub fn send_to(addr: &Address, word: &str) -> bool {
     sent.is_ok()
 }
 
-/// Asks the running copy to quit. True if one was running.
+/// How long `--quit` waits for the running copy to end.
+pub const QUIT_WAIT: Duration = Duration::from_secs(10);
+
+/// Asks the running copy to quit and waits (up to 10 s) until it has let go of the lock, which
+/// it does as it ends: the uninstaller runs `--quit` and then removes the exe. True if one was
+/// running.
 pub fn send_quit() -> bool {
-    send_to(&Address::for_this_user(), "quit")
+    quit_at(&Address::for_this_user(), QUIT_WAIT)
+}
+
+/// Asks the copy at `addr` to quit and waits up to `wait` for its lock to go.
+pub fn quit_at(addr: &Address, wait: Duration) -> bool {
+    if !send_to(addr, "quit") {
+        return false;
+    }
+    let deadline = Instant::now() + wait;
+    while Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+        if Stream::connect(addr).is_err() {
+            break;
+        }
+    }
+    true
 }
 
 /// Asks the running copy to open its window.
@@ -406,6 +426,27 @@ mod tests {
         assert!(!send_to(&addr, "show"), "nobody running");
         let second = Instance::acquire_at(addr.clone(), Duration::ZERO);
         assert!(second.is_some(), "free straight after release");
+    }
+
+    #[test]
+    fn quit_waits_until_the_running_copy_has_let_go() {
+        let addr = test_address();
+        assert!(!quit_at(&addr, Duration::from_secs(5)), "nobody running");
+        let mut running = Instance::acquire_at(addr.clone(), Duration::ZERO).unwrap();
+        let (tx, rx) = mpsc::channel();
+        running.serve(move |m| tx.send(m).unwrap());
+        // the running copy takes a while to end after it's asked
+        let ending = std::thread::spawn(move || {
+            assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(Message::Quit));
+            std::thread::sleep(Duration::from_millis(700));
+            running.release();
+            Instant::now()
+        });
+        assert!(quit_at(&addr, Duration::from_secs(5)));
+        let answered = Instant::now();
+        let released = ending.join().unwrap();
+        assert!(answered >= released, "--quit answered before the lock went");
+        assert!(Instance::acquire_at(addr.clone(), Duration::ZERO).is_some());
     }
 
     #[test]

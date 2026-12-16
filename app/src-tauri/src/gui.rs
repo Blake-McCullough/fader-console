@@ -355,7 +355,6 @@ fn toggle_flyout(app: &tauri::AppHandle, anchor: Option<flyout::Rect>) {
 }
 
 struct EngineTask(Mutex<Option<JoinHandle<()>>>);
-struct Lock(Mutex<Option<Instance>>);
 
 /// Runs the app with its window (hidden at first with `background`).
 pub fn run(
@@ -367,6 +366,9 @@ pub fn run(
 ) -> ExitCode {
     tauri::async_runtime::set(rt.handle().clone());
     let handle = rt.handle().clone();
+    // held until the very end: `--quit` (and the uninstaller after it) waits for it to go
+    let lock = Arc::new(Mutex::new(Some(lock)));
+    let held = lock.clone();
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .register_uri_scheme_protocol("icon", |_ctx, request| icon_response(request.uri()))
@@ -443,12 +445,12 @@ pub fn run(
                 let _enter = handle.enter();
                 engine::start(options(cfg, events))
             };
-            let mut lock = lock;
             let shown = app.handle().clone();
-            crate::app::serve_instance(&mut lock, engine.clone(), move |_| show_main(&shown));
+            if let Some(lock) = held.lock().unwrap().as_mut() {
+                crate::app::serve_instance(lock, engine.clone(), move |_| show_main(&shown));
+            }
             app.manage(engine);
             app.manage(EngineTask(Mutex::new(Some(task))));
-            app.manage(Lock(Mutex::new(Some(lock))));
             if !background || !has_tray {
                 show_main(app.handle());
             } else {
@@ -466,7 +468,7 @@ pub fn run(
     };
     let code = app.run_return(|app, event| {
         if let RunEvent::Exit = event {
-            // stop the engine (it lets go of the console) and the lock before the process ends
+            // stop the engine (it lets go of the console) before the process ends
             if let Some(engine) = app.try_state::<EngineHandle>() {
                 engine.send(Command::Quit);
             }
@@ -478,15 +480,10 @@ pub fn run(
                     let _ = tokio::time::timeout(Duration::from_secs(5), task).await;
                 });
             }
-            if let Some(lock) = app
-                .try_state::<Lock>()
-                .and_then(|l| l.0.lock().unwrap().take())
-            {
-                drop(lock);
-            }
         }
     });
     rt.shutdown_timeout(Duration::from_secs(1));
+    drop(lock.lock().unwrap().take());
     ExitCode::from(code.clamp(0, 255) as u8)
 }
 
