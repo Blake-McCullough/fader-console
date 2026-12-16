@@ -41,13 +41,9 @@ fn audio_source() -> (AudioSource, String) {
     )
 }
 
-/// Looks up an app's icon. Finding icons comes with the audio backends; until then no app has
-/// one.
+/// Looks up an app's icon (on the icon thread).
 fn icon_lookup() -> engine::IconLookup {
-    Arc::new(|req| {
-        log::debug!("no icon lookup in this build yet ({})", req.key);
-        None
-    })
+    Arc::new(crate::icons::lookup)
 }
 
 // ---------------------------------------------------------------- --list

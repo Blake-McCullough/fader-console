@@ -42,13 +42,18 @@ uuid = "1.26.1"
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt", "std", "tracing-log", "smallvec", "time", "local-time"] }
 btleplug = "0.13.6"
 time = { version = "0.3.55", features = ["macros", "formatting", "local-offset"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "ico"] }
 
 [target.'cfg(windows)'.dependencies]
 socket2 = { version = "0.6.7", features = ["all"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
 
 [target."cfg(unix)".dependencies]
 libc = "0.2.191"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+resvg = { version = "0.50.0", default-features = false }
 
 [dev-dependencies]
 tempfile = "3"
