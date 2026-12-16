@@ -2,6 +2,6 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "What the app's own windows may call",
-  "windows": ["main"],
-  "permissions": ["core:default"]
+  "windows": ["main", "flyout"],
+  "permissions": ["core:default", "dialog:allow-open"]
 }

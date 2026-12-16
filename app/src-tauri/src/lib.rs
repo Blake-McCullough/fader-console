@@ -7,6 +7,7 @@ pub mod config;
 pub mod controller;
 pub mod diagnose;
 pub mod engine;
+pub mod flyout;
 pub mod gui;
 pub mod icons;
 pub mod instance;
@@ -16,6 +17,7 @@ pub mod media;
 pub mod protocol;
 pub mod py;
 pub mod transport;
+pub mod tray;
 pub mod version;
 #[cfg(windows)]
 mod win_console;

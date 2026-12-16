@@ -1,19 +1,43 @@
-//! The windows: Tauri, its commands (what the windows ask the engine) and events (what the
-//! engine tells them: `state` and `screens`).
+//! The windows and the tray: Tauri, its commands (what the windows ask the engine) and events
+//! (what the engine tells them: `state` and `screens`).
+//!
+//! - The main window hides when closed; the app keeps running in the tray (the first time, a
+//!   notification says so). Without a tray it opens at start, and starting the app again
+//!   shows it.
+//! - The tray flyout is a second window (`?view=flyout`), made the first time it's opened:
+//!   frameless, on top, not in the taskbar. Windows: a left click on the tray icon opens and
+//!   closes it, above the icon. Linux: "Quick controls" in the tray menu, top right. It closes
+//!   on Esc and when it loses focus.
 
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use tauri::{Emitter, Manager, RunEvent, State};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{
+    Emitter, LogicalSize, Manager, PhysicalPosition, RunEvent, State, WebviewUrl,
+    WebviewWindowBuilder, WindowEvent,
+};
 use tokio::task::JoinHandle;
 
 use crate::config::Config;
 use crate::controller::Snapshot;
 use crate::engine::{self, Command, EngineHandle, Events, Options, Screens};
+use crate::flyout;
 use crate::instance::Instance;
+use crate::tray::{self, Entry, TrayState, UpdateEntry};
 use crate::version;
+
+const MAIN: &str = "main";
+const FLYOUT: &str = "flyout";
+const TRAY_ID: &str = "main";
+/// Tray icon size (the system scales it).
+const TRAY_ICON: u32 = 32;
+/// Most Linux trays (AppIndicator) don't report left clicks: the flyout opens from the menu.
+const QUICK_CONTROLS: bool = cfg!(target_os = "linux");
 
 /// Why there can't be a window here, if there can't.
 pub fn unavailable() -> Option<String> {
@@ -29,6 +53,7 @@ struct TauriEvents(tauri::AppHandle);
 impl Events for TauriEvents {
     fn state(&self, snapshot: &Snapshot) {
         let _ = self.0.emit("state", snapshot);
+        update_tray(&self.0, snapshot);
     }
 
     fn screens(&self, screens: &Screens) {
@@ -40,12 +65,292 @@ impl Events for TauriEvents {
     }
 }
 
+/// The windows' and the tray's own state (the engine owns everything else).
+struct Shell {
+    has_tray: bool,
+    /// The "still running" notification was shown.
+    told_hidden: AtomicBool,
+    /// What the tray shows now.
+    tray: Mutex<Option<TrayState>>,
+    announcer: Mutex<tray::Announcer>,
+    flyout: Mutex<FlyoutPlace>,
+}
+
+struct FlyoutPlace {
+    /// The tray icon, in physical pixels (Windows).
+    anchor: Option<flyout::Rect>,
+    /// Logical height the flyout's content asked for.
+    height: f64,
+    /// When it last hid because it lost focus.
+    hidden_at: Option<Instant>,
+}
+
+fn engine_send(app: &tauri::AppHandle, cmd: Command) {
+    if let Some(engine) = app.try_state::<EngineHandle>() {
+        engine.send(cmd);
+    }
+}
+
 /// Brings up the main window.
 fn show_main(app: &tauri::AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
+    if let Some(w) = app.get_webview_window(MAIN) {
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
+        engine_send(app, Command::WindowShown { shown: true });
+    }
+}
+
+/// Closing the main window hides it: the app keeps running.
+fn hide_main(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window(MAIN) {
+        let _ = w.hide();
+    }
+    engine_send(app, Command::WindowShown { shown: false });
+    if let Some(shell) = app.try_state::<Shell>() {
+        if shell.has_tray && !shell.told_hidden.swap(true, Ordering::SeqCst) {
+            tray::notify(tray::STILL_RUNNING);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- the tray
+
+fn tray_icon(connected: bool) -> tauri::image::Image<'static> {
+    tauri::image::Image::new_owned(tray::icon_rgba(connected, TRAY_ICON), TRAY_ICON, TRAY_ICON)
+}
+
+fn tray_menu(app: &tauri::AppHandle, state: &TrayState) -> tauri::Result<Menu<tauri::Wry>> {
+    let menu = Menu::new(app)?;
+    for entry in tray::menu(state, QUICK_CONTROLS) {
+        match entry {
+            Entry::Item { id, text, enabled } => {
+                menu.append(&MenuItem::with_id(app, id, text, enabled, None::<&str>)?)?
+            }
+            Entry::Separator => menu.append(&PredefinedMenuItem::separator(app)?)?,
+        }
+    }
+    Ok(menu)
+}
+
+fn make_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
+    let state = TrayState {
+        status: engine::LOOKING.into(),
+        connected: false,
+        update: UpdateEntry::None,
+        can_install: false,
+    };
+    TrayIconBuilder::with_id(TRAY_ID)
+        .icon(tray_icon(false))
+        .tooltip(state.tooltip())
+        .menu(&tray_menu(app, &state)?)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| tray_clicked(app, event.id().as_ref()))
+        .on_tray_icon_event(|icon, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                rect,
+                ..
+            } = event
+            {
+                let scale = icon
+                    .app_handle()
+                    .primary_monitor()
+                    .ok()
+                    .flatten()
+                    .map_or(1.0, |m| m.scale_factor());
+                let p = rect.position.to_physical::<f64>(scale);
+                let size = rect.size.to_physical::<f64>(scale);
+                let anchor = flyout::Rect {
+                    x: p.x,
+                    y: p.y,
+                    w: size.width,
+                    h: size.height,
+                };
+                toggle_flyout(icon.app_handle(), Some(anchor));
+            }
+        })
+        .build(app)?;
+    if let Some(shell) = app.try_state::<Shell>() {
+        *shell.tray.lock().unwrap() = Some(state);
+    }
+    Ok(())
+}
+
+fn tray_clicked(app: &tauri::AppHandle, id: &str) {
+    match id {
+        tray::QUICK => show_flyout(app, None),
+        tray::OPEN => show_main(app),
+        tray::UPDATE => {
+            let can_install = app
+                .try_state::<Shell>()
+                .and_then(|s| s.tray.lock().unwrap().as_ref().map(|t| t.can_install))
+                .unwrap_or(false);
+            if can_install {
+                engine_send(app, Command::InstallUpdate);
+            } else {
+                // this build can't update itself: the Updates page offers the release page
+                show_main(app);
+                let _ = app.emit_to(MAIN, "navigate", "updates");
+            }
+        }
+        tray::QUIT => engine_send(app, Command::Quit),
+        _ => {}
+    }
+}
+
+/// Redraws the tray when what it shows changed (and says when a new version is out).
+fn update_tray(app: &tauri::AppHandle, snap: &Snapshot) {
+    let Some(shell) = app.try_state::<Shell>() else {
+        return;
+    };
+    let state = TrayState::from_snapshot(snap);
+    if let Some(text) = shell.announcer.lock().unwrap().check(&state) {
+        if shell.has_tray {
+            tray::notify(&text);
+        }
+    }
+    {
+        let mut shown = shell.tray.lock().unwrap();
+        if shown.as_ref() == Some(&state) {
+            return;
+        }
+        *shown = Some(state.clone());
+    }
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(icon) = handle.tray_by_id(TRAY_ID) else {
+            return;
+        };
+        match tray_menu(&handle, &state) {
+            Ok(menu) => {
+                let _ = icon.set_menu(Some(menu));
+            }
+            Err(e) => log::warn!("can't make the tray menu: {e}"),
+        }
+        let _ = icon.set_tooltip(Some(state.tooltip()));
+        let _ = icon.set_icon(Some(tray_icon(state.connected)));
+    });
+}
+
+// ---------------------------------------------------------------- the flyout
+
+fn make_flyout(app: &tauri::AppHandle) -> tauri::Result<tauri::WebviewWindow> {
+    let height = app
+        .try_state::<Shell>()
+        .map_or(flyout::MAX_HEIGHT, |s| s.flyout.lock().unwrap().height);
+    let w = WebviewWindowBuilder::new(
+        app,
+        FLYOUT,
+        WebviewUrl::App("index.html?view=flyout".into()),
+    )
+    .title("Fader Console")
+    .inner_size(flyout::WIDTH, height)
+    // the size is held by min = max; a window that isn't resizable can't be fitted on Linux
+    .resizable(true)
+    .min_inner_size(flyout::WIDTH, height)
+    .max_inner_size(flyout::WIDTH, height)
+    .decorations(false)
+    .transparent(true)
+    .shadow(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .visible(false)
+    .build()?;
+    let handle = app.clone();
+    w.on_window_event(move |event| {
+        if let WindowEvent::Focused(false) = event {
+            hide_flyout(&handle);
+        }
+    });
+    Ok(w)
+}
+
+fn hide_flyout(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window(FLYOUT) {
+        if w.is_visible().unwrap_or(false) {
+            let _ = w.hide();
+            if let Some(shell) = app.try_state::<Shell>() {
+                shell.flyout.lock().unwrap().hidden_at = Some(Instant::now());
+            }
+        }
+    }
+}
+
+/// Puts the flyout next to the tray icon (or top right) at its current height.
+fn place_flyout(app: &tauri::AppHandle, w: &tauri::WebviewWindow) {
+    let Some(shell) = app.try_state::<Shell>() else {
+        return;
+    };
+    let (anchor, height) = {
+        let f = shell.flyout.lock().unwrap();
+        (f.anchor, f.height)
+    };
+    let monitor = match anchor {
+        Some(a) => app.monitor_from_point(a.x, a.y).ok().flatten(),
+        None => app
+            .cursor_position()
+            .ok()
+            .and_then(|p| app.monitor_from_point(p.x, p.y).ok().flatten()),
+    }
+    .or_else(|| app.primary_monitor().ok().flatten());
+    let Some(monitor) = monitor else {
+        return;
+    };
+    let scale = monitor.scale_factor();
+    let area = monitor.work_area();
+    let work = flyout::Rect {
+        x: area.position.x as f64,
+        y: area.position.y as f64,
+        w: area.size.width as f64,
+        h: area.size.height as f64,
+    };
+    let size = (flyout::WIDTH * scale, height * scale);
+    let (x, y) = flyout::place(anchor, work, size, flyout::GAP * scale);
+    let _ = w.set_position(PhysicalPosition::new(x as i32, y as i32));
+}
+
+fn show_flyout(app: &tauri::AppHandle, anchor: Option<flyout::Rect>) {
+    let w = match app.get_webview_window(FLYOUT) {
+        Some(w) => w,
+        None => match make_flyout(app) {
+            Ok(w) => w,
+            Err(e) => {
+                log::warn!("can't open the tray flyout: {e}");
+                return;
+            }
+        },
+    };
+    if let Some(shell) = app.try_state::<Shell>() {
+        let mut f = shell.flyout.lock().unwrap();
+        if anchor.is_some() {
+            f.anchor = anchor;
+        }
+    }
+    place_flyout(app, &w);
+    let _ = w.show();
+    let _ = w.set_focus();
+}
+
+/// A left click on the tray icon: open the flyout, or close it if it's open.
+fn toggle_flyout(app: &tauri::AppHandle, anchor: Option<flyout::Rect>) {
+    if let Some(w) = app.get_webview_window(FLYOUT) {
+        if w.is_visible().unwrap_or(false) {
+            hide_flyout(app);
+            return;
+        }
+    }
+    // the click on the icon took the focus away from the flyout, which hid it: leave it shut
+    let just_hidden = app.try_state::<Shell>().is_some_and(|s| {
+        s.flyout
+            .lock()
+            .unwrap()
+            .hidden_at
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(300))
+    });
+    if !just_hidden {
+        show_flyout(app, anchor);
     }
 }
 
@@ -63,7 +368,9 @@ pub fn run(
     tauri::async_runtime::set(rt.handle().clone());
     let handle = rt.handle().clone();
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .register_uri_scheme_protocol("icon", |_ctx, request| icon_response(request.uri()))
+        .register_uri_scheme_protocol("cover", |_ctx, request| cover_response(request.uri()))
         .invoke_handler(tauri::generate_handler![
             app_version,
             get_state,
@@ -88,6 +395,7 @@ pub fn run(
             change_setting,
             reload_console_settings,
             set_preview,
+            want_icons,
             reconnect,
             forget_ble,
             set_autostart,
@@ -95,9 +403,41 @@ pub fn run(
             install_update,
             open_window,
             open_flyout,
+            close_flyout,
+            fit_flyout,
             quit,
         ])
         .setup(move |app| {
+            let has_tray = tray::available();
+            if !has_tray {
+                log::info!(
+                    "no system tray here: closing the window leaves Fader Console running; \
+                     start it again to reopen"
+                );
+            }
+            app.manage(Shell {
+                has_tray,
+                told_hidden: AtomicBool::new(false),
+                tray: Mutex::new(None),
+                announcer: Mutex::new(tray::Announcer::default()),
+                flyout: Mutex::new(FlyoutPlace {
+                    anchor: None,
+                    height: flyout::MAX_HEIGHT,
+                    hidden_at: None,
+                }),
+            });
+            if let Err(e) = make_tray(app.handle()) {
+                log::warn!("can't make the tray icon: {e}");
+            }
+            if let Some(main) = app.get_webview_window(MAIN) {
+                let handle = app.handle().clone();
+                main.on_window_event(move |event| {
+                    if let WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        hide_main(&handle);
+                    }
+                });
+            }
             let events = Arc::new(TauriEvents(app.handle().clone()));
             let (engine, task) = {
                 let _enter = handle.enter();
@@ -109,8 +449,10 @@ pub fn run(
             app.manage(engine);
             app.manage(EngineTask(Mutex::new(Some(task))));
             app.manage(Lock(Mutex::new(Some(lock))));
-            if !background {
+            if !background || !has_tray {
                 show_main(app.handle());
+            } else {
+                engine_send(app.handle(), Command::WindowShown { shown: false });
             }
             Ok(())
         })
@@ -193,6 +535,16 @@ fn icon_response(uri: &tauri::http::Uri) -> tauri::http::Response<Vec<u8>> {
         None => builder.status(404).body(Vec::new()),
     };
     response.unwrap_or_default()
+}
+
+/// A song cover as a PNG (`cover://<key>`). Covers come with milestone 6: none yet.
+fn cover_response(uri: &tauri::http::Uri) -> tauri::http::Response<Vec<u8>> {
+    let _key = icon_key(uri);
+    tauri::http::Response::builder()
+        .header("Access-Control-Allow-Origin", "*")
+        .status(404)
+        .body(Vec::new())
+        .unwrap_or_default()
 }
 
 // ---------------------------------------------------------------- commands
@@ -335,6 +687,11 @@ async fn set_preview(engine: State<'_, EngineHandle>, on: bool) -> Answer {
 }
 
 #[tauri::command]
+async fn want_icons(engine: State<'_, EngineHandle>, keys: Vec<String>) -> Answer {
+    engine.call(Command::WantIcons { keys }).await
+}
+
+#[tauri::command]
 async fn reconnect(engine: State<'_, EngineHandle>) -> Answer {
     engine.call(Command::Reconnect).await
 }
@@ -365,8 +722,31 @@ fn open_window(app: tauri::AppHandle) {
 }
 
 #[tauri::command]
-fn open_flyout() {
-    log::info!("the tray popup isn't in this build yet");
+fn open_flyout(app: tauri::AppHandle) {
+    toggle_flyout(&app, None);
+}
+
+#[tauri::command]
+fn close_flyout(app: tauri::AppHandle) {
+    hide_flyout(&app);
+}
+
+/// The flyout's content is `height` (logical pixels) tall: fit the window to it.
+#[tauri::command]
+fn fit_flyout(app: tauri::AppHandle, height: f64) {
+    let height = flyout::height(height);
+    if let Some(shell) = app.try_state::<Shell>() {
+        shell.flyout.lock().unwrap().height = height;
+    }
+    if let Some(w) = app.get_webview_window(FLYOUT) {
+        let size = LogicalSize::new(flyout::WIDTH, height);
+        // min first when growing, max first when shrinking, so min <= max all along
+        let _ = w.set_max_size(Some(LogicalSize::new(flyout::WIDTH, flyout::MAX_HEIGHT)));
+        let _ = w.set_min_size(Some(size));
+        let _ = w.set_max_size(Some(size));
+        let _ = w.set_size(size);
+        place_flyout(&app, &w);
+    }
 }
 
 #[tauri::command]
@@ -401,6 +781,14 @@ mod tests {
     #[test]
     fn unknown_icons_are_not_found() {
         let r = icon_response(&"icon://localhost/no-such-app".parse().unwrap());
+        assert_eq!(r.status(), 404);
+    }
+
+    #[test]
+    fn no_covers_yet() {
+        let r = cover_response(&"cover://localhost/spotify".parse().unwrap());
+        assert_eq!(r.status(), 404);
+        let r = cover_response(&"http://cover.localhost/spotify.exe".parse().unwrap());
         assert_eq!(r.status(), 404);
     }
 }

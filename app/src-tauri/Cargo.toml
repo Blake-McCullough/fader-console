@@ -22,7 +22,7 @@ path = "src/main.rs"
 tauri-build = { version = "2.8", features = [] }
 
 [dependencies]
-tauri = { version = "2.13", features = [] }
+tauri = { version = "2.13", features = ["tray-icon"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 clap = { version = "4.6", features = ["derive"] }
@@ -43,9 +43,11 @@ tracing-subscriber = { version = "0.3.24", default-features = false, features = 
 btleplug = "0.13.6"
 time = { version = "0.3.55", features = ["macros", "formatting", "local-offset"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "ico"] }
+tauri-plugin-dialog = "2.9"
 
 [target.'cfg(windows)'.dependencies]
 socket2 = { version = "0.6.7", features = ["all"] }
+tauri-winrt-notification = "0.8"
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
 

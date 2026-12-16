@@ -160,6 +160,10 @@ struct H {
 }
 
 fn start(setup: impl FnOnce(&mut Config, &mut World)) -> H {
+    start_with_icons(Arc::new(|_| None), setup)
+}
+
+fn start_with_icons(lookup: IconLookup, setup: impl FnOnce(&mut Config, &mut World)) -> H {
     let dir = tempfile::tempdir().unwrap();
     let mut config = Config::load_from(&dir.path().join("config.json"));
     let mut world = World::default();
@@ -181,7 +185,7 @@ fn start(setup: impl FnOnce(&mut Config, &mut World)) -> H {
         audio_name: "fake".into(),
         connector: connector.clone(),
         events: events.clone(),
-        icons: IconWorker::Inline(Arc::new(|_| None)),
+        icons: IconWorker::Inline(lookup),
         media: None,
         version: VERSION.into(),
     });
@@ -652,6 +656,11 @@ async fn previews_stream_only_over_usb_while_the_faders_page_is_shown() {
     .await
     .unwrap();
     assert_eq!(previews(usb.drain()), ["PREVIEW 1"]);
+    // the window hidden (closed to the tray) stops them, shown again starts them
+    h.call(Command::WindowShown { shown: false }).await.unwrap();
+    assert_eq!(previews(usb.drain()), ["PREVIEW 0"]);
+    h.call(Command::WindowShown { shown: true }).await.unwrap();
+    assert_eq!(previews(usb.drain()), ["PREVIEW 1"]);
     h.call(Command::SetPreview { on: false }).await.unwrap();
     assert_eq!(previews(usb.drain()), ["PREVIEW 0"]);
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -1080,6 +1089,56 @@ async fn window_actions_reach_the_controller() {
     assert_eq!(con.drain(), ["SET backlight 120", "GETSET", "GETAREAS"]);
     let state = h.engine.state().await.unwrap();
     assert_eq!(state["console_settings"]["backlight"], "120");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_window_gets_icons_and_what_collections_control() {
+    let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen = asked.clone();
+    let lookup: IconLookup = Arc::new(move |req: &IconRequest| {
+        seen.lock().unwrap().push(req.key.clone());
+        (req.key != "nothing").then(|| IconInfo {
+            id: crate::icons::icon_id(&req.key),
+            pixels: vec![0; 64 * 64 * 2],
+            color: None,
+        })
+    });
+    let h = start_with_icons(lookup, |cfg, _| {
+        cfg.collections[0].apps = vec!["discord".into()];
+        for key in ["valorant.exe", "nothing"] {
+            let mut app = KnownApp::default();
+            app.0.insert("name".into(), json!(key));
+            cfg.known_apps.insert(key.into(), app);
+        }
+    });
+    settle().await;
+    let state = h.engine.state().await.unwrap();
+    assert_eq!(state["collections_running"], json!({"games": "discord"}));
+    assert_eq!(
+        state["platform"],
+        if cfg!(windows) { "windows" } else { "linux" }
+    );
+    assert_eq!(state["autostart"], Value::Null);
+    assert_eq!(
+        state["pages"][0]["faders"][0]["fader"]["cover"],
+        Value::Null
+    );
+    // apps on faders get their icons by themselves; others when the window asks
+    assert!(!asked.lock().unwrap().contains(&"valorant.exe".to_string()));
+    h.call(Command::WantIcons {
+        keys: vec!["valorant.exe".into(), "nothing".into(), "master".into()],
+    })
+    .await
+    .unwrap();
+    settle().await;
+    let state = h.engine.state().await.unwrap();
+    assert_eq!(
+        state["icons"],
+        json!(["discord", "spotify", "valorant.exe"]),
+        "keys with an icon, not the ones without"
+    );
+    let asked = asked.lock().unwrap().clone();
+    assert!(asked.contains(&"nothing".to_string()) && !asked.contains(&"master".to_string()));
 }
 
 #[test]

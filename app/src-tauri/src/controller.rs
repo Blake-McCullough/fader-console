@@ -123,6 +123,8 @@ pub struct UpdateState {
     pub version: Option<String>,
     pub busy: bool,
     pub message: String,
+    /// This build can install updates itself (else the window offers the release page).
+    pub can_install: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -162,6 +164,8 @@ pub struct FaderState {
     pub chosen_color: String,
     pub idle: bool,
     pub group_id: String,
+    /// The song cover shown for it (`cover://<this>`), when there is one.
+    pub cover: Option<String>,
 }
 
 /// One position on a page: what the settings say it is, and what it controls right now.
@@ -209,6 +213,14 @@ pub struct Snapshot {
     /// Which audio backend reads the volumes (the engine fills it in).
     pub audio_backend: String,
     pub config: Config,
+    /// "windows" or "linux".
+    pub platform: String,
+    /// Apps (known or playing) whose icon the window can load from `icon://<key>`.
+    pub icons: Vec<String>,
+    /// Collection id -> the app it controls right now (collections with none running left out).
+    pub collections_running: IndexMap<String, String>,
+    /// Whether the app starts at log-in (None: can't tell).
+    pub autostart: Option<bool>,
 }
 
 // ---------------------------------------------------------------- the controller
@@ -965,6 +977,7 @@ impl Controller {
                             chosen_color: r.color.clone(),
                             idle: r.idle(),
                             group_id: r.group_id.clone(),
+                            cover: None,
                         }),
                     })
                     .collect(),
@@ -993,7 +1006,44 @@ impl Controller {
             update: UpdateState::default(),
             audio_backend: String::new(),
             config: self.config.clone(),
+            platform: if cfg!(windows) { "windows" } else { "linux" }.into(),
+            icons: self.icon_keys(),
+            collections_running: self.collections_running(),
+            autostart: None,
         }
+    }
+
+    /// Known and playing apps that have an icon.
+    fn icon_keys(&self) -> Vec<String> {
+        let mut keys: Vec<String> = self
+            .config
+            .known_apps
+            .keys()
+            .chain(self.sessions.keys())
+            .filter(|k| self.icons.get(k).is_some())
+            .cloned()
+            .collect();
+        keys.sort();
+        keys.dedup();
+        keys
+    }
+
+    /// What each collection controls right now, by the same rule as its fader.
+    fn collections_running(&self) -> IndexMap<String, String> {
+        let hidden: HashSet<String> = self
+            .config
+            .hidden
+            .iter()
+            .map(|h| h.to_lowercase())
+            .collect();
+        self.config
+            .collections
+            .iter()
+            .filter_map(|g| {
+                layout::collection_pick(g, &self.sessions, &hidden, &self.appeared)
+                    .map(|s| (g.id.clone(), s.key.clone()))
+            })
+            .collect()
     }
 }
 

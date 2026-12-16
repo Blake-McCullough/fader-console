@@ -209,6 +209,14 @@ pub enum Command {
     SetPreview {
         on: bool,
     },
+    /// The main window was shown or hidden (previews stream only while it's shown).
+    WindowShown {
+        shown: bool,
+    },
+    /// The window shows these apps: look up their icons.
+    WantIcons {
+        keys: Vec<String>,
+    },
     Reconnect,
     ForgetBle,
     SetAutostart {
@@ -364,6 +372,8 @@ struct Engine {
 
     /// The window shows the Faders page.
     ui_preview: bool,
+    /// The main window is on screen.
+    window_shown: bool,
     /// What the controller was last told about previews.
     preview: bool,
 
@@ -416,6 +426,7 @@ impl Engine {
             icon_tx,
             icon_rx,
             ui_preview: false,
+            window_shown: true,
             preview: false,
             dirty: true,
             last_publish: None,
@@ -696,11 +707,11 @@ impl Engine {
         }
     }
 
-    /// Previews stream while the window shows the Faders page, `show_screens` is on and the link
-    /// is USB.
+    /// Previews stream while the window is shown on the Faders page, `show_screens` is on and the
+    /// link is USB.
     fn update_preview(&mut self) {
         let usb = self.link.as_ref().is_some_and(|l| l.kind == LinkKind::Usb);
-        let want = self.ui_preview && self.c.config.show_screens && usb;
+        let want = self.ui_preview && self.window_shown && self.c.config.show_screens && usb;
         if want != self.preview {
             self.preview = want;
             self.c.set_preview(want);
@@ -795,6 +806,17 @@ impl Engine {
             Command::SetPreview { on } => {
                 self.ui_preview = on;
                 self.update_preview();
+                Ok(Value::Null)
+            }
+            Command::WindowShown { shown } => {
+                self.window_shown = shown;
+                self.update_preview();
+                Ok(Value::Null)
+            }
+            Command::WantIcons { keys } => {
+                for key in &keys {
+                    self.c.want_icon(Some(key));
+                }
                 Ok(Value::Null)
             }
             Command::Reconnect => {
