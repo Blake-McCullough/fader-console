@@ -66,9 +66,16 @@ Type `h` for all the commands. Holding the encoder shows the colour pattern agai
 
 The test runs from the ESP32's own USB, so a board with no 5 V regulator fitted can still be checked. The motors need the 12 V supply, and the LED strip needs the board's 5 V regulator.
 
-## Main screen (3.2" 240×320, ILI9341)
+## Main screen (3.2" or 3.5")
 
-The main screen is a 3.2" SPI module with a 14-pin header (TN or IPS, e.g. LCDWiki MSP3218 / MSP3222). Only the first 8 pins are used; wire them to the main-screen socket S5:
+Two main screens are supported. Both are SPI modules with a 14-pin header, and both use the same wiring:
+
+| Screen | Size | Driver | Colours setting |
+|---|---|---|---|
+| 3.2" (e.g. LCDWiki MSP3218 / MSP3222) | 240×320 | ILI9341 | TN: normal, IPS: inverted |
+| 3.5" (e.g. LCDWiki MSP3525) | 320×480 | ST7796 | usually inverted |
+
+Only the first 8 pins are used. Wire them to the main-screen socket S5:
 
 | S5 | Screen pin |
 |---|---|
@@ -83,9 +90,16 @@ The main screen is a 3.2" SPI module with a 14-pin header (TN or IPS, e.g. LCDWi
 
 Leave pin 9 (SDO/MISO) and the touch / SD pins unconnected. Clip the header pins short and solder the wires to the stubs, because there isn't room for the header under the lid. The board also sits over the S5 and J5 sockets: don't fit those two sockets, and solder the wires straight into their holes.
 
-In the menu (hold the encoder):
+If the backlight comes on but the screen stays white, the picture data isn't getting through: check the wires (a loose push-on jumper is the usual cause). The hardware test's `p` command checks each wire with a meter.
+
+Choosing the screen:
+- **Menu** (hold the encoder) → **Main screen: 3.2" / 3.5"** switches type and restarts. It also sets the usual colour setting for that screen.
+- **Setup page** → **Main screen**.
+- If the main screen stays blank because the wrong type is selected: **hold the knob while powering on**. That switches type, and the fader screens show which one it's now set to.
+
+Also in the menu:
 - **Turn screen upside down** flips the main screen if it's mounted the other way round.
-- **Screen colours** inverts the colours. IPS screens usually need it on; TN screens need it off.
+- **Screen colours** inverts the colours if they look like a negative.
 
 ## Setup
 

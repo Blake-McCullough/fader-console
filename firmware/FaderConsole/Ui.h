@@ -28,5 +28,6 @@ void drawChannel(int idx, const Channel &ch);
 void drawMain(const char *modeName, const String &title, const String &subtitle, const String &info, const Status &st);
 void drawMenu(const String &title, const String *items, int count, int selected);
 void drawMessage(const String &title, const String &body, int progressPct = -1);
+void drawSmallMessage(int idx, const String &line1, const String &line2);   // on a fader screen
 
 }  // namespace Ui

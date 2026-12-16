@@ -61,7 +61,7 @@ static int sel = 0;
 static uint32_t menuTouched = 0;
 static String infoTitle, infoBody;
 
-enum Item { I_MODE, I_BLE, I_PAIR, I_UPDATE, I_SETUP, I_BRIGHT, I_FLIP, I_INVERT, I_CAL, I_ABOUT, I_CLOSE, I_COUNT };
+enum Item { I_MODE, I_BLE, I_PAIR, I_UPDATE, I_SETUP, I_BRIGHT, I_SCREEN, I_FLIP, I_INVERT, I_CAL, I_ABOUT, I_CLOSE, I_COUNT };
 
 static void showList() {
   String items[I_COUNT];
@@ -71,6 +71,7 @@ static void showList() {
   items[I_UPDATE] = "Check for updates";
   items[I_SETUP] = "Wi-Fi & Home Assistant";
   items[I_BRIGHT] = "Screen brightness";
+  items[I_SCREEN] = String("Main screen: ") + Screens::mainName(settings.mainScreen);
   items[I_FLIP] = "Turn screen upside down";
   items[I_INVERT] = settings.mainInvert ? "Screen colours: inverted" : "Screen colours: normal";
   items[I_CAL] = "Recalibrate faders";
@@ -131,6 +132,19 @@ static void menuSelect() {
       view = View::Brightness;
       Ui::drawMessage("Brightness", "Turn to adjust, click when done", settings.backlight * 100 / 255);
       return;
+    case I_SCREEN: {
+      // the other screen type needs a different driver and canvas size, so restart into it
+      uint8_t next = settings.mainScreen == 1 ? 0 : 1;
+      Ui::drawMessage("Main screen", String("Switching to ") + Screens::mainName(next) +
+                                         "\nRestarting...\nBlank? Hold the knob\nwhile powering on");
+      Screens::pushNow(Screens::MAIN);
+      settings.mainScreen = next;
+      settings.mainInvert = next == 1;               // 3.5" IPS screens usually need inverting, 3.2" TN ones don't
+      settings.save();
+      delay(2500);
+      ESP.restart();
+      return;
+    }
     case I_FLIP:
     case I_INVERT:
       if (sel == I_FLIP) settings.mainFlip = !settings.mainFlip;
@@ -192,9 +206,30 @@ static void handleInput(const Inputs::Event &ev) {
 // ------------------------------- setup / loop ----------------------------------------------
 void setup() {
   settings.load();
+
+  // Holding the knob while powering on switches the main screen type (3.2" <-> 3.5"), for when the
+  // wrong one is selected and the main screen stays blank. The fader screens confirm it.
+  pinMode(PIN_ENC_SW, INPUT_PULLUP);
+  delay(5);
+  bool switchScreen = digitalRead(PIN_ENC_SW) == LOW;
+  if (switchScreen) {
+    settings.mainScreen = settings.mainScreen == 1 ? 0 : 1;
+    settings.mainInvert = settings.mainScreen == 1;
+    settings.save();
+  }
+
   I2CBus::begin();
   MotorFaders::begin();          // also owns the screens' reset line, so it goes first
   Screens::begin();
+  if (switchScreen) {
+    for (int i = 0; i < NUM_FADERS; i++) {
+      Ui::drawSmallMessage(i, "Main screen", Screens::mainName(settings.mainScreen));
+      Screens::pushNow(i);
+    }
+    uint32_t t0 = millis();
+    while (digitalRead(PIN_ENC_SW) == LOW && millis() - t0 < 10000) delay(10);   // let go of the knob first
+    delay(1500);
+  }
   Ui::drawMessage("Fader Console", String("Firmware ") + FW_VERSION + "\nHands off the faders\nfor a few seconds");
   Screens::pushNow(Screens::MAIN);
   Icons::begin();

@@ -1,4 +1,5 @@
-// The 4 fader screens (0.96" ST7735 80x160) and the main screen (3.2" ILI9341 240x320, upright).
+// The 4 fader screens (0.96" ST7735 80x160) and the main screen, upright: either a 3.2" ILI9341 (240x320)
+// or a 3.5" ST7796 (320x480), chosen by settings.mainScreen.
 // Everything is drawn into off-screen canvases (in PSRAM) and pushed when changed, so nothing flickers.
 #pragma once
 #include <Arduino.h>
@@ -9,7 +10,8 @@ namespace Screens {
 
 constexpr int MAIN = NUM_FADERS;          // index of the main screen
 constexpr int FW = 80, FH = 160;          // fader screen size (upright)
-constexpr int MW = 240, MH = 320;         // main screen size (portrait)
+extern int MW, MH;                        // main screen size (portrait): 240x320 or 320x480, set by begin()
+inline bool mainLarge() { return MW >= 320; }   // the 3.5" screen: Ui uses bigger fonts
 
 void begin();
 GFXcanvas16 &canvas(int screen);          // 0..3 fader screens, MAIN = main screen
@@ -19,6 +21,7 @@ void flush();                             // pushes changed screens, a bit at a 
 void pushNow(int screen);                 // push one screen immediately (progress screens)
 void setBacklight(uint8_t level);
 void applyMainOptions();                  // settings.mainFlip / mainInvert changed: apply and redraw
+const char *mainName(uint8_t type);       // "3.2\"" (ILI9341 240x320) / "3.5\"" (ST7796 320x480)
 
 }  // namespace Screens
 

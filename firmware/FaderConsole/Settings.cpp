@@ -22,10 +22,12 @@ void Settings::load() {
   screenInvert = prefs.getBool("scrInv", true);
   mainInvert = prefs.getBool("mainInv", false);
   mainFlip = prefs.getBool("mainFlip", false);
+  mainScreen = prefs.getUChar("mainScr", 0);
   hiddenAreas = prefs.getString("hideAreas", "");
   prefs.end();
   if (updateRepo.length() == 0) updateRepo = DEFAULT_UPDATE_REPO;
   if (encStepsPerDetent == 0) encStepsPerDetent = 4;
+  if (mainScreen > 1) mainScreen = 0;
 }
 
 void Settings::save() {
@@ -46,6 +48,7 @@ void Settings::save() {
   prefs.putBool("scrInv", screenInvert);
   prefs.putBool("mainInv", mainInvert);
   prefs.putBool("mainFlip", mainFlip);
+  prefs.putUChar("mainScr", mainScreen);
   prefs.putString("hideAreas", hiddenAreas);
   prefs.end();
 }

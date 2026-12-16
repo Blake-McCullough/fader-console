@@ -12,7 +12,7 @@ static float KP = 0.3;        // PWM per count of tracking error
 static float KD = 1.0;        // damping
 static float FRICTION = 25;   // push added while gliding
 static float TAP_PWM = 100, TAP_MAX = 160;
-static int MAXPWM = 220;
+static int MAXPWM = 217;      // 85 %: the motors are rated 10 V and the supply is 12 V
 static const int SETTLE_BAND = 12, SETTLE_MS = 50, SETTLE_TIMEOUT_MS = 1500, TAP_PAUSE_MS = 35;
 static const int PARK_PWM = 90, PARK_MS = 150, BRAKE_MS = 60, MOVE_TIMEOUT_MS = 4000;
 
@@ -79,7 +79,7 @@ static void drive(int idx, float u) {          // -255..255, + = up
   int s = (int)u;
   if (f.invMotor) s = -s;
   setDir(idx, s > 0, s < 0);
-  ledcWrite(f.pwmPin, min(abs(s), 255));
+  ledcWrite(f.pwmPin, min(abs(s), MAXPWM));       // never more than ~10 V average on the motor
 }
 static void brake(int idx) { setDir(idx, true, true); ledcWrite(F[idx].pwmPin, 255); }
 static void release(int idx) { drive(idx, 0); }

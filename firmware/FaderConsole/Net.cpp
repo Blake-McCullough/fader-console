@@ -54,6 +54,15 @@ static void handleRoot() {
   p += "<label><input type=checkbox name=inv value=1";
   if (settings.screenInvert) p += " checked";
   p += "> Invert fader screen colours (untick if colours look like a negative)</label>";
+  p += "<label>Main screen</label><select name=mscr>";
+  for (uint8_t t = 0; t <= 1; t++) {
+    p += "<option value=" + String(t) + (settings.mainScreen == t ? " selected>" : ">");
+    p += t == 1 ? "3.5&quot; ST7796 (320x480)" : "3.2&quot; ILI9341 (240x320)";
+    p += "</option>";
+  }
+  p += "</select><label><input type=checkbox name=minv value=1";
+  if (settings.mainInvert) p += " checked";
+  p += "> Invert main screen colours (3.5&quot; IPS screens usually need this)</label>";
   p += "<h2>Updates</h2><label><input type=checkbox name=upd value=1";
   if (settings.autoUpdate) p += " checked";
   p += "> Install new firmware automatically</label><label>GitHub repository</label><input name=repo value=\"" + esc(settings.updateRepo) + "\">";
@@ -74,6 +83,8 @@ static void handleSave() {
   settings.backlight = constrain(arg("bl").toInt(), 10, 255);
   settings.encStepsPerDetent = constrain(arg("enc").toInt(), 1, 8);
   settings.screenInvert = web.hasArg("inv");
+  if (web.hasArg("mscr")) settings.mainScreen = constrain(arg("mscr").toInt(), 0, 1);
+  settings.mainInvert = web.hasArg("minv");
   settings.autoUpdate = web.hasArg("upd");
   if (arg("repo").length()) settings.updateRepo = arg("repo");
   settings.save();

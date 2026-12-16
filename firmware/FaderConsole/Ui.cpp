@@ -5,6 +5,8 @@
 #include <Fonts/FreeSansBold9pt7b.h>
 #include <Fonts/FreeSansBold12pt7b.h>
 #include <Fonts/FreeSansBold18pt7b.h>
+#include <Fonts/FreeSans18pt7b.h>
+#include <Fonts/FreeSansBold24pt7b.h>
 
 namespace Ui {
 
@@ -109,14 +111,27 @@ void drawChannel(int idx, const Channel &ch) {
   Screens::markDirty(idx);
 }
 
-static void statusDot(GFXcanvas16 &c, int &x, const char *label, bool on) {
+// main-screen sizes: the 3.5" screen (320x480) gets bigger text than the 3.2" (240x320)
+struct MainLayout {
+  int header, tsz, titleGap, menuBar, menuBase, rowH, rowBase, lineGap;
+  const GFXfont *title, *sub, *info, *menuTitle, *item, *msgTitle, *msgBody;
+};
+static MainLayout layout() {
+  if (Screens::mainLarge())
+    return {34, 2, 52, 46, 33, 42, 28, 32, &FreeSansBold24pt7b, &FreeSans18pt7b, &FreeSans12pt7b,
+            &FreeSansBold18pt7b, &FreeSans12pt7b, &FreeSansBold18pt7b, &FreeSans12pt7b};
+  return {26, 1, 38, 34, 25, 32, 20, 24, &FreeSansBold18pt7b, &FreeSans12pt7b, &FreeSans9pt7b,
+          &FreeSansBold12pt7b, &FreeSans9pt7b, &FreeSansBold12pt7b, &FreeSans9pt7b};
+}
+
+static void statusDot(GFXcanvas16 &c, int &x, const char *label, bool on, int sz, int header) {
   c.setFont(nullptr);
-  c.setTextSize(1);
-  int w = strlen(label) * 6 + 14;
+  c.setTextSize(sz);
+  int w = strlen(label) * 6 * sz + 10 + 4 * sz;
   x -= w;
-  c.fillCircle(x + 4, 13, 3, on ? GREEN : GREY);
+  c.fillCircle(x + 2 + 2 * sz, header / 2, 2 + sz, on ? GREEN : GREY);
   c.setTextColor(on ? WHITE : GREY);
-  c.setCursor(x + 10, 10);
+  c.setCursor(x + 6 + 4 * sz, header / 2 - 4 * sz + 1);
   c.print(label);
 }
 
@@ -125,38 +140,40 @@ void drawMain(const char *modeName, const String &title, const String &subtitle,
   GFXcanvas16 &c = Screens::canvas(Screens::MAIN);
   c.fillScreen(BLACK);
   const int H = Screens::MH;
-  c.fillRect(0, 0, Screens::MW, 26, DARK);
+  const MainLayout L = layout();
+  c.fillRect(0, 0, Screens::MW, L.header, DARK);
   c.setFont(nullptr);
-  c.setTextSize(1);
+  c.setTextSize(L.tsz);
   c.setTextColor(MID);
-  c.setCursor(8, 10);
+  c.setCursor(8, L.header / 2 - 4 * L.tsz + 1);
   c.print(modeName);
   int x = Screens::MW - 4;
-  statusDot(c, x, "HA", st.ha);
-  statusDot(c, x, "WiFi", st.wifi);
-  statusDot(c, x, "BT", st.ble);
-  statusDot(c, x, "USB", st.usb);
+  statusDot(c, x, "HA", st.ha, 1, L.header);          // small text, so they fit beside a big mode name
+  statusDot(c, x, "WiFi", st.wifi, 1, L.header);
+  statusDot(c, x, "BT", st.ble, 1, L.header);
+  statusDot(c, x, "USB", st.usb, 1, L.header);
 
-  centred(c, &FreeSansBold18pt7b, title, H * 40 / 100, WHITE, Screens::MW - 12);
-  centred(c, &FreeSans12pt7b, subtitle, H * 40 / 100 + 38, MID, Screens::MW - 12);
-  if (info.length()) centred(c, &FreeSans9pt7b, info, H - 56, MID, Screens::MW - 12);
-  if (!st.motors) centred(c, &FreeSans9pt7b, "Motors off - plug in 12 V", H - 20, AMBER, Screens::MW - 8);
+  centred(c, L.title, title, H * 40 / 100, WHITE, Screens::MW - 12);
+  centred(c, L.sub, subtitle, H * 40 / 100 + L.titleGap, MID, Screens::MW - 12);
+  if (info.length()) centred(c, L.info, info, H - 56 * L.tsz, MID, Screens::MW - 12);
+  if (!st.motors) centred(c, L.info, "Motors off - plug in 12 V", H - 20 * L.tsz, AMBER, Screens::MW - 8);
   Screens::markDirty(Screens::MAIN);
 }
 
 void drawMenu(const String &title, const String *items, int count, int selected) {
   GFXcanvas16 &c = Screens::canvas(Screens::MAIN);
   c.fillScreen(BLACK);
-  c.fillRect(0, 0, Screens::MW, 34, DARK);
-  centred(c, &FreeSansBold12pt7b, title, 25, WHITE, Screens::MW - 8);
-  const int rowH = 32, visible = (Screens::MH - 40) / rowH;      // 8 rows on the 320-high screen
+  const MainLayout L = layout();
+  c.fillRect(0, 0, Screens::MW, L.menuBar, DARK);
+  centred(c, L.menuTitle, title, L.menuBase, WHITE, Screens::MW - 8);
+  const int top = L.menuBar + 6, rowH = L.rowH, visible = (Screens::MH - top) / rowH;   // 8 rows (240x320) / 10 rows (320x480)
   int first = constrain(selected - visible / 2, 0, max(0, count - visible));
   for (int r = 0; r < visible && first + r < count; r++) {
-    int i = first + r, y = 40 + r * rowH;
+    int i = first + r, y = top + r * rowH;
     if (i == selected) c.fillRoundRect(6, y, Screens::MW - 12, rowH - 4, 6, rgb565(0x2B6CB0));
-    c.setFont(&FreeSans9pt7b);
+    c.setFont(L.item);
     c.setTextColor(WHITE);
-    c.setCursor(16, y + 20);
+    c.setCursor(16, y + L.rowBase);
     c.print(items[i]);
   }
   Screens::markDirty(Screens::MAIN);
@@ -166,14 +183,15 @@ void drawMessage(const String &title, const String &body, int progressPct) {
   GFXcanvas16 &c = Screens::canvas(Screens::MAIN);
   c.fillScreen(BLACK);
   const int H = Screens::MH;
-  centred(c, &FreeSansBold12pt7b, title, H * 30 / 100, WHITE, Screens::MW - 12);
+  const MainLayout L = layout();
+  centred(c, L.msgTitle, title, H * 30 / 100, WHITE, Screens::MW - 12);
   // body: up to 4 lines split on '\n'
-  int y = H * 30 / 100 + 42, start = 0;
+  int y = H * 30 / 100 + L.lineGap + 18, start = 0;
   for (int line = 0; line < 4 && start <= (int)body.length(); line++) {
     int nl = body.indexOf('\n', start);
     String part = body.substring(start, nl < 0 ? body.length() : nl);
-    centred(c, &FreeSans9pt7b, part, y, MID, Screens::MW - 12);
-    y += 24;
+    centred(c, L.msgBody, part, y, MID, Screens::MW - 12);
+    y += L.lineGap;
     if (nl < 0) break;
     start = nl + 1;
   }
@@ -182,6 +200,14 @@ void drawMessage(const String &title, const String &body, int progressPct) {
     c.fillRoundRect(20, H - 70, (Screens::MW - 40) * constrain(progressPct, 0, 100) / 100, 14, 7, GREEN);
   }
   Screens::markDirty(Screens::MAIN);
+}
+
+void drawSmallMessage(int idx, const String &line1, const String &line2) {
+  GFXcanvas16 &c = Screens::canvas(idx);
+  c.fillScreen(BLACK);
+  centred(c, &FreeSans9pt7b, line1, 66, MID, Screens::FW - 4);
+  centred(c, &FreeSansBold12pt7b, line2, 98, WHITE, Screens::FW - 2);
+  Screens::markDirty(idx);
 }
 
 }  // namespace Ui

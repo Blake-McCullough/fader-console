@@ -4,12 +4,14 @@
 #include <SPI.h>
 #include <Adafruit_ST7735.h>
 #include <Adafruit_ILI9341.h>
+#include "ST7796.h"
 
 namespace Screens {
 
 static SPIClass spi(FSPI);
 static Adafruit_ST7735 *small[NUM_FADERS];
-static Adafruit_ILI9341 *big = nullptr;
+int MW = 240, MH = 320;
+static Adafruit_SPITFT *big = nullptr;     // whichever main screen driver is in use
 static GFXcanvas16 *cv[NUM_FADERS + 1];
 static bool dirty[NUM_FADERS + 1];
 static uint32_t lastPush[NUM_FADERS + 1];
@@ -40,15 +42,27 @@ void begin() {
     small[i]->fillScreen(ST77XX_BLACK);
     cv[i] = new GFXcanvas16(FW, FH);
   }
-  big = new Adafruit_ILI9341(&spi, PIN_LCD_DC, PIN_CS_MAIN, -1);   // reset comes from the I/O chip
-  big->begin(40000000);
-  big->fillScreen(ILI9341_BLACK);
+  // main screen: reset comes from the I/O chip, so no reset pin here
+  if (settings.mainScreen == 1) {
+    ST7796 *st = new ST7796(&spi, PIN_CS_MAIN, PIN_LCD_DC);
+    st->begin(40000000);
+    big = st;
+    MW = 320; MH = 480;
+  } else {
+    Adafruit_ILI9341 *ili = new Adafruit_ILI9341(&spi, PIN_LCD_DC, PIN_CS_MAIN, -1);
+    ili->begin(40000000);
+    big = ili;
+    MW = 240; MH = 320;
+  }
+  big->fillScreen(0);
   cv[MAIN] = new GFXcanvas16(MW, MH);
   applyMainOptions();
 
   for (int i = 0; i <= MAIN; i++) { cv[i]->fillScreen(0); dirty[i] = true; lastPush[i] = 0; }
   setBacklight(settings.backlight);
 }
+
+const char *mainName(uint8_t type) { return type == 1 ? "3.5\"" : "3.2\""; }
 
 GFXcanvas16 &canvas(int screen) { return *cv[constrain(screen, 0, MAIN)]; }
 void markDirty(int screen) { if (screen >= 0 && screen <= MAIN) dirty[screen] = true; }

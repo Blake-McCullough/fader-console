@@ -22,6 +22,7 @@ struct Settings {
   bool screenInvert = true;     // most 0.96" IPS modules need colour inversion
   bool mainInvert = false;      // main screen colours inverted (TN 3.2" boards: off, IPS ones: usually on)
   bool mainFlip = false;        // main screen turned upside down (depends which way round it's mounted)
+  uint8_t mainScreen = 0;       // main screen type: 0 = 3.2" ILI9341 (240x320), 1 = 3.5" ST7796 (320x480)
   String hiddenAreas;           // comma separated Home Assistant area ids to skip
 
   void load();
