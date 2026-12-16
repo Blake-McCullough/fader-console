@@ -467,6 +467,31 @@ static void checkLeds() {
   }
 }
 
+// Wiring check for the main screen cable: switches one line at a time slowly (1 s high, 1 s low),
+// so a meter on the screen's pin shows it changing between 0 V and 3.3 V.
+static void pinCheck() {
+  struct Line { const char *pin; const char *wire; int gpio; };   // gpio -1 = RESET, which is on the I/O chip
+  const Line lines[] = {{"SCK", "white", PIN_SPI_SCK}, {"SDI(MOSI)", "yellow", PIN_SPI_MOSI}, {"RESET", "orange", -1},
+                        {"DC", "green", PIN_LCD_DC}, {"CS", "blue", PIN_CS_MAIN}};
+  Serial.println("\nWiring check. Black probe on the screen's GND pin. Each line below switches between");
+  Serial.println("0 V and 3.3 V every second for 10 seconds; a line that stays put has a wiring fault.");
+  spi.end();
+  for (const Line &l : lines) {
+    Serial.printf("  now: red probe on the screen's %s pin (%s wire)\n", l.pin, l.wire);
+    if (l.gpio >= 0) pinMode(l.gpio, OUTPUT);
+    else if (!mcpOk) { Serial.println("    (skipped: the I/O chip isn't answering)"); continue; }
+    for (int k = 0; k < 10; k++) {
+      bool high = k & 1;
+      if (l.gpio >= 0) digitalWrite(l.gpio, high); else setLcdReset(!high);
+      delay(1000);
+    }
+    if (l.gpio >= 0) digitalWrite(l.gpio, HIGH); else setLcdReset(false);
+  }
+  Serial.println("  Done. Restarting the screens.");
+  spi.begin(PIN_SPI_SCK, -1, PIN_SPI_MOSI, -1);
+  initScreens(); screensPattern(); delay(2000); liveFrames();
+}
+
 static void help() {
   Serial.println(
       "\nCommands (type, then Enter):\n"
@@ -479,6 +504,7 @@ static void help() {
       "  I   main screen: toggle colour inversion\n"
       "  M   main screen type: ILI9341 240x320 <-> ST7796 320x480\n"
       "  S   main screen SPI speed 40 / 20 / 10 MHz (long wires may need slower)\n"
+      "  p   main screen wiring check (switches each wire slowly, for a meter)\n"
       "  c   main screen: swap red/blue (ST7796)\n"
       "  o   main screen: rotate\n"
       "  b   backlight 25 / 50 / 100 %\n"
@@ -556,6 +582,7 @@ static void runCommand(char c) {
       if (!mainIsSt7796) { Serial.println("'c' is for the ST7796 only (type M to switch screen type)."); break; }
       mainBgr = !mainBgr; st7796->bgr = mainBgr; st7796->setRotation(mainRotation); mainPattern(); delay(2000); liveFrames();
       Serial.printf("Main screen colour order %s\n", mainBgr ? "BGR" : "RGB"); break;
+    case 'p': pinCheck(); break;
     case 'S':
       mainSpeed = mainSpeed > 20000000 ? 20000000 : mainSpeed > 10000000 ? 10000000 : 40000000;
       initScreens(); screensPattern(); delay(2000); liveFrames();
