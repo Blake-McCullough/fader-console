@@ -30,6 +30,9 @@ pub const DEFAULT_API: &str =
     "https://api.github.com/repos/Blake-McCullough/fader-console/releases/latest";
 /// Ask another address for the latest release (tests).
 pub const API_ENV: &str = "FADER_CONSOLE_UPDATE_API";
+/// Install an update as soon as a check finds one, as if "Update to x.y.z" was clicked (for
+/// trying the self-update without a window).
+pub const INSTALL_ENV: &str = "FADER_CONSOLE_INSTALL_UPDATE";
 /// Opened when a release has no page address.
 pub const RELEASES_PAGE: &str = "https://github.com/Blake-McCullough/fader-console/releases/latest";
 pub const WINDOWS_ASSET: &str = "FaderConsole-Setup-x64.exe";
@@ -659,6 +662,10 @@ pub trait UpdateBackend: Send + Sync + 'static {
     fn can_install(&self) -> bool;
     /// Opens the release page.
     fn open_page(&self, url: &str) -> Result<(), String>;
+    /// Install an update as soon as a check finds it (`FADER_CONSOLE_INSTALL_UPDATE`).
+    fn install_when_found(&self) -> bool {
+        false
+    }
 }
 
 /// The real thing: GitHub's releases.
@@ -670,6 +677,8 @@ pub struct GitHub {
     /// The file to replace on Linux (None: this program).
     pub target: Option<PathBuf>,
     pub opener: Opener,
+    /// Install an update as soon as a check finds it.
+    pub install_when_found: bool,
 }
 
 impl GitHub {
@@ -682,6 +691,7 @@ impl GitHub {
             cache: cache_dir(),
             target: None,
             opener: Arc::new(open_in_browser),
+            install_when_found: std::env::var_os(INSTALL_ENV).is_some_and(|v| !v.is_empty()),
         }
     }
 }
@@ -716,6 +726,10 @@ impl UpdateBackend for GitHub {
 
     fn open_page(&self, url: &str) -> Result<(), String> {
         (self.opener)(url)
+    }
+
+    fn install_when_found(&self) -> bool {
+        self.install_when_found
     }
 }
 

@@ -1573,6 +1573,7 @@ async fn the_real_updater_opens_the_release_page_it_was_given() {
             seen.lock().unwrap().push(url.into());
             Ok(())
         }),
+        install_when_found: false,
     });
     let h = start_full(Arc::new(|_| None), Some(backend), None, |_, _| {});
     h.call(Command::CheckUpdates).await.unwrap();
@@ -1614,10 +1615,11 @@ async fn a_real_update_downloads_with_progress_and_swaps_in_place() {
         cache: tmp.path().join("cache"),
         target: Some(target.clone()),
         opener: Arc::new(|_: &str| panic!("no release page for a build that installs")),
+        // as with FADER_CONSOLE_INSTALL_UPDATE=1: no click needed
+        install_when_found: true,
     });
     let h = start_full(Arc::new(|_| None), Some(backend), None, |_, _| {});
     h.call(Command::CheckUpdates).await.unwrap();
-    h.call(Command::InstallUpdate).await.unwrap();
     tokio::time::timeout(Duration::from_secs(30), h.task)
         .await
         .expect("the update finished")

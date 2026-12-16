@@ -958,6 +958,14 @@ impl Engine {
                 for tx in u.waiting.drain(..) {
                     let _ = tx.send(Ok(Value::Null));
                 }
+                let now = u.backend.as_ref().is_some_and(|b| b.install_when_found())
+                    && u.info.as_ref().is_some_and(|i| i.newer);
+                if now {
+                    log::info!("installing the update at once ({})", updater::INSTALL_ENV);
+                    if let Err(e) = self.install_update() {
+                        log::warn!("{e}");
+                    }
+                }
             }
             UpdateNews::Progress(text) => {
                 if u.busy {
