@@ -13,6 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT / "pc"))
+sys.dont_write_bytecode = True          # leave pc/ as it is
 
 from fader_console import controller as ctl  # noqa: E402
 from fader_console.audio import MASTER, AudioBackend, Session  # noqa: E402
