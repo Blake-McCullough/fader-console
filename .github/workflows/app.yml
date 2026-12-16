@@ -1,0 +1,189 @@
+name: App build (Rust)
+
+# Tests the Rust + Tauri app in app/ and builds it for Windows and Linux on every change to it.
+# Until the switch-over the releases still come from pc.yml; this workflow's builds are test
+# downloads (artifacts app-windows and app-linux).
+on:
+  push:
+    paths: ["app/**", ".github/workflows/app.yml"]
+  pull_request:
+    paths: ["app/**", ".github/workflows/app.yml"]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      release:
+        description: Build the version in VERSION as a release (otherwise a -dev build)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-${{ github.workflow }}-${{ github.ref }}-${{ inputs.release }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/ui/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri
+
+      - name: Tauri's system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev >/dev/null
+
+      - name: Front end
+        working-directory: app/ui
+        run: |
+          npm ci
+          npm run check
+          npm test
+          npm run build
+
+      - name: Format
+        working-directory: app/src-tauri
+        run: cargo fmt --check
+
+      - name: Clippy
+        working-directory: app/src-tauri
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Tests
+        working-directory: app/src-tauri
+        run: cargo test --locked
+
+  linux:
+    needs: test
+    # older Ubuntu = older glibc, so the AppImage runs on more distros
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/ui/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri
+
+      - name: Work out the version
+        run: |
+          base=$(tr -d '[:space:]' < VERSION)
+          version=$base
+          if [[ "${{ inputs.release }}" != "true" ]]; then version="$version-dev+${GITHUB_SHA::7}"; fi
+          echo "BASE_VERSION=$base" >> "$GITHUB_ENV"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          # read by build.rs and baked into the binary
+          echo "FADER_CONSOLE_VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Tauri's system libraries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf file xvfb libfuse2 >/dev/null
+
+      - name: Build
+        working-directory: app/src-tauri
+        run: |
+          npm ci --prefix ../ui
+          npx --prefix ../ui tauri build --bundles appimage --config "{\"version\":\"$BASE_VERSION\"}" -- --locked
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          cp target/release/bundle/appimage/*.AppImage "$GITHUB_WORKSPACE/out/fader-console-x86_64"
+          chmod 755 "$GITHUB_WORKSPACE/out/fader-console-x86_64"
+
+      - name: Smoke test
+        timeout-minutes: 2
+        working-directory: out
+        run: |
+          test "$(./fader-console-x86_64 --version)" = "$VERSION"
+          xvfb-run -a ./fader-console-x86_64 --diagnose diag.txt || true
+          cat diag.txt
+          test "$(head -n 1 diag.txt)" = "fader-console $VERSION"
+          if grep FAILED diag.txt; then exit 1; fi
+          rm diag.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-linux
+          path: out/*
+
+  windows:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/ui/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri
+
+      - name: Work out the version
+        shell: bash
+        run: |
+          base=$(tr -d '[:space:]' < VERSION)
+          version=$base
+          if [[ "${{ inputs.release }}" != "true" ]]; then version="$version-dev+${GITHUB_SHA::7}"; fi
+          echo "BASE_VERSION=$base" >> "$GITHUB_ENV"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          # read by build.rs and baked into the binary
+          echo "FADER_CONSOLE_VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Build
+        shell: bash
+        working-directory: app/src-tauri
+        run: |
+          npm ci --prefix ../ui
+          # the installer comes later; for now the app itself (FaderConsole.exe)
+          npx --prefix ../ui tauri build --no-bundle --config "{\"version\":\"$BASE_VERSION\"}" -- --locked
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          cp target/release/FaderConsole.exe "$GITHUB_WORKSPACE/out/"
+
+      - name: Smoke test
+        timeout-minutes: 2
+        working-directory: out
+        run: |
+          # windowed build: no console output, so the report goes to a file
+          Start-Process -Wait -FilePath .\FaderConsole.exe -ArgumentList '--diagnose', "$PWD\diag.txt"
+          Get-Content diag.txt
+          $first = (Get-Content diag.txt -TotalCount 1)
+          if ($first -ne "fader-console $env:VERSION") { Write-Error "wrong version: $first"; exit 1 }
+          if (Select-String -Path diag.txt -Pattern 'FAILED' -SimpleMatch -Quiet) { exit 1 }
+          Remove-Item diag.txt
+
+      - name: Smoke test (--version into a pipe)
+        timeout-minutes: 1
+        shell: bash
+        working-directory: out
+        run: test "$(./FaderConsole.exe --version)" = "$VERSION"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-windows
+          path: out/*
