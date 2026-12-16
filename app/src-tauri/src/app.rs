@@ -148,6 +148,7 @@ fn options(cfg: Config, events: Arc<dyn Events>) -> Options {
         icons: IconWorker::Thread(icon_lookup()),
         media: Some(crate::media::keys()),
         version: version::VERSION.into(),
+        covers: Some(crate::covers::start()),
     }
 }
 

@@ -524,7 +524,10 @@ fn percent_decode(text: &str) -> Option<String> {
 
 /// The app's icon as a PNG, or 404 when it has none (yet).
 fn icon_response(uri: &tauri::http::Uri) -> tauri::http::Response<Vec<u8>> {
-    let png = icon_key(uri).and_then(|k| crate::icons::web_icon(&k));
+    png_response(icon_key(uri).and_then(|k| crate::icons::web_icon(&k)))
+}
+
+fn png_response(png: Option<Arc<Vec<u8>>>) -> tauri::http::Response<Vec<u8>> {
     let builder = tauri::http::Response::builder().header("Access-Control-Allow-Origin", "*");
     let response = match png {
         Some(png) => builder
@@ -537,14 +540,12 @@ fn icon_response(uri: &tauri::http::Uri) -> tauri::http::Response<Vec<u8>> {
     response.unwrap_or_default()
 }
 
-/// A song cover as a PNG (`cover://<key>`). Covers come with milestone 6: none yet.
+/// An app's song cover as a PNG (`cover://<key>#<cover id>`, see [`crate::covers::web_name`];
+/// the id only makes the address change with the picture), or 404 when it has none.
 fn cover_response(uri: &tauri::http::Uri) -> tauri::http::Response<Vec<u8>> {
-    let _key = icon_key(uri);
-    tauri::http::Response::builder()
-        .header("Access-Control-Allow-Origin", "*")
-        .status(404)
-        .body(Vec::new())
-        .unwrap_or_default()
+    let png = icon_key(uri)
+        .and_then(|name| crate::covers::web_cover(crate::covers::key_of_web_name(&name)));
+    png_response(png)
 }
 
 // ---------------------------------------------------------------- commands
@@ -785,10 +786,32 @@ mod tests {
     }
 
     #[test]
-    fn no_covers_yet() {
-        let r = cover_response(&"cover://localhost/spotify".parse().unwrap());
+    fn covers_are_served_as_png() {
+        let r = cover_response(&"cover://localhost/no-such-app".parse().unwrap());
         assert_eq!(r.status(), 404);
-        let r = cover_response(&"http://cover.localhost/spotify.exe".parse().unwrap());
+        let r = cover_response(&"http://cover.localhost/no-such-app.exe".parse().unwrap());
+        assert_eq!(r.status(), 404);
+        let cover = crate::covers::Cover::from_image(&image::RgbaImage::from_pixel(
+            300,
+            300,
+            image::Rgba([30, 215, 96, 255]),
+        ));
+        crate::covers::set_web_cover("gui-test player", Some(&cover));
+        // the window asks for convertFileSrc(cover, "cover"): the name, percent-encoded
+        let name = crate::covers::web_name("gui-test player", &cover).replace(' ', "%20");
+        for uri in [
+            format!("cover://localhost/{}", name.replace('#', "%23")),
+            format!("http://cover.localhost/{}", name.replace('#', "%23")),
+            "cover://localhost/gui-test%20player".to_string(),
+        ] {
+            let r = cover_response(&uri.parse().unwrap());
+            assert_eq!(r.status(), 200, "{uri}");
+            assert_eq!(r.headers()["Content-Type"], "image/png");
+            assert_eq!(r.body(), &*cover.png);
+            assert!(r.body().starts_with(b"\x89PNG"));
+        }
+        crate::covers::set_web_cover("gui-test player", None);
+        let r = cover_response(&"cover://localhost/gui-test%20player".parse().unwrap());
         assert_eq!(r.status(), 404);
     }
 }

@@ -6,7 +6,22 @@
 //! controller and calls it from one task.
 //!
 //! Icons are looked up elsewhere: the controller asks for them ([`Controller::take_icon_requests`])
-//! and is told when one is found ([`Controller::icon_loaded`]).
+//! and is told when one is found ([`Controller::icon_loaded`]). Song covers are found elsewhere
+//! too and handed in with [`Controller::set_covers`].
+//!
+//! ## Song covers (`ART`)
+//!
+//! A fader shows a cover in place of its icon when `show_covers` is on and one of the apps it
+//! shows has one: the app whose icon it shows (`icon_key`) first, then the other apps it
+//! controls in their order (so a joined fader shows the cover of any member that has one, a
+//! collection the cover of the app it controls now). The master volume never has one.
+//!
+//! The console forgets a fader's cover on `CLR`, on a `CH` with another name or icon, and when
+//! the link drops; the controller keeps track of that (`Sent::art`) and sends the cover again,
+//! always after the `CH`. `ART n` alone takes a cover away. Over Bluetooth at most one picture
+//! goes per second ([`Controller::set_art_gap`]); a fader waiting gets the latest cover when
+//! its turn comes, and the faders take turns. Taking a cover away is a short line and isn't held
+//! back.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
@@ -18,6 +33,7 @@ use serde_json::Value;
 
 use crate::audio::{AudioBackend, AudioError, Session, MASTER};
 use crate::config::{Config, KnownApp, Slot};
+use crate::covers::{self, Cover};
 use crate::icons::{fallback_color, IconStore};
 use crate::layout::{self, Page, Resolved};
 use crate::protocol::{self, SettingValue};
@@ -54,6 +70,8 @@ pub struct Sent {
     pub color: Option<u32>,
     pub cleared: bool,
     pub hand_until: f64,
+    /// The id of the cover the console shows for it (None: its icon).
+    pub art: Option<String>,
 }
 
 impl Default for Sent {
@@ -69,6 +87,7 @@ impl Default for Sent {
             color: None,
             cleared: false,
             hand_until: 0.0,
+            art: None,
         }
     }
 }
@@ -261,6 +280,16 @@ pub struct Controller {
     pub preview_wanted: bool,
     preview_sent: bool,
     status_changed: bool,
+    /// Every app's song cover now (app key -> cover).
+    pub covers: HashMap<String, Cover>,
+    /// Seconds between two pictures sent (0: no limit; 1 over Bluetooth).
+    art_gap: f64,
+    /// When the last picture went.
+    art_last: Option<f64>,
+    /// The fader whose turn it is next when pictures wait.
+    art_next: usize,
+    /// Some fader waits for its picture.
+    art_waiting: bool,
 }
 
 impl Controller {
@@ -296,6 +325,11 @@ impl Controller {
             preview_wanted: false,
             preview_sent: false,
             status_changed: false,
+            covers: HashMap::new(),
+            art_gap: 0.0,
+            art_last: None,
+            art_next: 0,
+            art_waiting: false,
         }
     }
 
@@ -329,10 +363,29 @@ impl Controller {
         self.screens = BTreeMap::new();
         self.screen_version += 1;
         self.preview_sent = false;
+        self.art_last = None;
+        self.art_next = 0;
+        self.art_waiting = false;
     }
 
     pub fn detach(&mut self) {
         self.send = None;
+        self.art_waiting = false;
+    }
+
+    /// Seconds between two pictures (`ART` with pixels) on this link: 1 over Bluetooth, so
+    /// covers don't crowd out the rest, 0 (no limit) over USB.
+    pub fn set_art_gap(&mut self, secs: f64) {
+        self.art_gap = if secs.is_finite() { secs.max(0.0) } else { 0.0 };
+    }
+
+    /// When (on the controller's clock) a picture that waits may go: call [`Controller::sync`]
+    /// then. None when nothing waits.
+    pub fn art_due(&self) -> Option<f64> {
+        if !self.art_waiting || self.send.is_none() {
+            return None;
+        }
+        Some(self.art_last.map_or(0.0, |t| t + self.art_gap))
     }
 
     pub fn attached(&self) -> bool {
@@ -574,6 +627,12 @@ impl Controller {
                     color: None,
                     cleared: false,
                     hand_until: hand,
+                    // the console keeps the cover only if the name and the icon stay the same
+                    art: if old.name == r.name && old.icon == icon {
+                        old.art.clone()
+                    } else {
+                        None
+                    },
                 };
                 let shown = if r.idle() { None } else { Some(vol) };
                 self.send(&protocol::channel(
@@ -602,12 +661,72 @@ impl Controller {
                 self.sent[i].color = Some(color);
                 self.send(&protocol::color(n, color));
             }
-            self.sync_art(n, r);
         }
+        self.sync_art(&page.faders, now);
     }
 
-    /// Song covers (`ART`) for fader `n`: added with cover art in milestone 6. Does nothing yet.
-    fn sync_art(&mut self, _n: usize, _r: &Resolved) {}
+    /// The song covers have changed (app key -> its cover now, None: it has none any more).
+    pub fn set_covers(&mut self, updates: covers::CoverUpdates) {
+        for (key, cover) in updates {
+            match cover {
+                Some(c) => self.covers.insert(key, c),
+                None => self.covers.remove(&key),
+            };
+        }
+        self.sync();
+    }
+
+    /// The cover a fader shows, and whose it is; see the module's notes.
+    pub fn art_for<'a>(&'a self, r: &'a Resolved) -> Option<(&'a str, &'a Cover)> {
+        if !self.config.show_covers || r.slot_type == "master" {
+            return None;
+        }
+        r.icon_key
+            .iter()
+            .chain(r.keys.iter())
+            .filter(|k| k.as_str() != MASTER)
+            .find_map(|k| self.covers.get(k).map(|c| (k.as_str(), c)))
+    }
+
+    /// Song covers (`ART`) for the faders on the console's page, after their `CH`.
+    fn sync_art(&mut self, faders: &[Option<Resolved>], now: f64) {
+        let mut waiting: Vec<(usize, Cover)> = Vec::new();
+        for (i, r) in faders.iter().enumerate() {
+            let Some(r) = r else { continue };
+            let want = self.art_for(r).map(|(_, c)| c.clone());
+            match want {
+                None if self.sent[i].art.is_some() => {
+                    self.sent[i].art = None;
+                    self.send(&protocol::art(i + 1, None));
+                }
+                Some(c) if self.sent[i].art.as_deref() != Some(c.id.as_str()) => {
+                    waiting.push((i, c));
+                }
+                _ => {}
+            }
+        }
+        // a millisecond's leeway so a wake-up right on time isn't taken for an early one
+        let ready = self.art_gap <= 0.0
+            || self
+                .art_last
+                .is_none_or(|t| now + 0.001 >= t + self.art_gap);
+        if ready && !waiting.is_empty() {
+            let take = if self.art_gap <= 0.0 {
+                waiting.len()
+            } else {
+                1
+            };
+            let next = self.art_next;
+            waiting.sort_by_key(|(i, _)| (i + N - next) % N);
+            for (i, c) in waiting.drain(..take) {
+                self.sent[i].art = Some(c.id.clone());
+                self.send(&protocol::art(i + 1, Some(&c.pixels)));
+                self.art_last = Some(now);
+                self.art_next = (i + 1) % N;
+            }
+        }
+        self.art_waiting = !waiting.is_empty();
+    }
 
     /// Keep the main screen's master dial up to date (only while the knob sets the master volume).
     fn send_master(&mut self) {
@@ -977,7 +1096,7 @@ impl Controller {
                             chosen_color: r.color.clone(),
                             idle: r.idle(),
                             group_id: r.group_id.clone(),
-                            cover: None,
+                            cover: self.art_for(r).map(|(k, c)| covers::web_name(k, c)),
                         }),
                     })
                     .collect(),
@@ -1624,6 +1743,316 @@ mod tests {
         assert_eq!(v["pages"][0]["faders"][1]["fader"]["type"], "auto");
         assert_eq!(v["pages"][0]["faders"][1]["slot"]["type"], "auto");
         assert_eq!(v["config"]["knob"], "master");
+    }
+
+    // ------------------------------------------------ song covers (new: no Python counterpart)
+
+    fn cover(rgb: [u8; 3]) -> Cover {
+        Cover::from_image(&image::RgbaImage::from_pixel(
+            80,
+            80,
+            image::Rgba([rgb[0], rgb[1], rgb[2], 255]),
+        ))
+    }
+
+    fn art_line(n: usize, c: &Cover) -> String {
+        protocol::art(n, Some(&c.pixels))
+    }
+
+    fn position(sent: &Lines, line: &str) -> usize {
+        sent.all()
+            .iter()
+            .position(|l| l == line)
+            .unwrap_or_else(|| panic!("{} not sent", &line[..line.len().min(40)]))
+    }
+
+    /// Lines with pictures, shortened to "ART n <id>".
+    fn arts(sent: &Lines, covers: &[&Cover]) -> Vec<String> {
+        sent.kind("ART")
+            .iter()
+            .map(|l| {
+                let n = l.split(' ').nth(1).unwrap();
+                match covers
+                    .iter()
+                    .find(|c| *l == art_line(n.parse().unwrap(), c))
+                {
+                    Some(c) => format!("ART {n} {}", c.id),
+                    None => l.clone(),
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn art_is_sent_after_its_ch_and_not_again_when_nothing_changed() {
+        let T { mut c, sent, .. } = make();
+        let a = cover([30, 215, 96]);
+        c.covers.insert("spotify.exe".into(), a.clone());
+        c.refresh();
+        let ch = position(&sent, "CH 2 - 80 0 Spotify");
+        assert!(position(&sent, &art_line(2, &a)) > ch);
+        assert_eq!(arts(&sent, &[&a]), [format!("ART 2 {}", a.id)]);
+        sent.clear();
+        c.refresh();
+        c.set_covers(vec![("spotify.exe".into(), Some(a.clone()))]); // the same cover again
+        assert!(sent.all().is_empty());
+        // a new console gets it again
+        let sent2 = Lines::default();
+        c.attach(sent2.sink());
+        c.refresh();
+        assert!(position(&sent2, &art_line(2, &a)) > position(&sent2, "CH 2 - 80 0 Spotify"));
+    }
+
+    #[test]
+    fn art_follows_cover_changes_and_is_cleared_when_the_app_has_none() {
+        let T { mut c, sent, .. } = make();
+        c.refresh();
+        assert!(sent.kind("ART").is_empty());
+        let (a, b) = (cover([255, 0, 0]), cover([0, 0, 255]));
+        c.set_covers(vec![("discord.exe".into(), Some(a.clone()))]);
+        assert_eq!(arts(&sent, &[&a]), [format!("ART 3 {}", a.id)]);
+        sent.clear();
+        c.set_covers(vec![("discord.exe".into(), Some(b.clone()))]);
+        assert_eq!(arts(&sent, &[&b]), [format!("ART 3 {}", b.id)]);
+        sent.clear();
+        c.set_covers(vec![("discord.exe".into(), None)]);
+        assert_eq!(sent.all(), ["ART 3"]);
+        sent.clear();
+        c.refresh();
+        assert!(sent.all().is_empty());
+    }
+
+    #[test]
+    fn art_is_sent_again_after_a_ch_that_changes_the_name_or_icon() {
+        let T { mut c, sent, .. } = make();
+        let a = cover([30, 215, 96]);
+        c.covers.insert("spotify.exe".into(), a.clone());
+        c.refresh();
+        // the icon arrives: CH with the icon id, which clears the cover on the console
+        sent.clear();
+        let info = IconInfo::from_rgb("spotify.exe", &[1, 2, 3].repeat(64 * 64), None).unwrap();
+        c.icon_loaded("spotify.exe", Some(info.clone()));
+        let ch = position(&sent, &format!("CH 2 {} 80 0 Spotify", info.id));
+        assert!(position(&sent, &art_line(2, &a)) > ch);
+        // renamed: the same
+        sent.clear();
+        c.config.names.insert("spotify.exe".into(), "Music".into());
+        c.refresh();
+        let ch = position(&sent, &format!("CH 2 {} 80 0 Music", info.id));
+        assert!(position(&sent, &art_line(2, &a)) > ch);
+        assert_eq!(sent.kind("ART").len(), 1);
+    }
+
+    #[test]
+    fn a_ch_with_the_same_name_and_icon_keeps_the_art() {
+        let T {
+            mut c, fake, sent, ..
+        } = make_with(&APPS, |cfg| {
+            cfg.pages = vec![crate::config::Page::new(
+                "Music",
+                vec![
+                    Slot::app("spotify.exe"),
+                    Slot::empty(),
+                    Slot::empty(),
+                    Slot::empty(),
+                ],
+            )];
+            cfg.extra_pages = false;
+        });
+        let a = cover([30, 215, 96]);
+        c.covers.insert("spotify.exe".into(), a.clone());
+        c.refresh();
+        sent.clear();
+        // the player is paused and its audio stream goes: the fader goes idle, name and icon stay
+        fake.remove("spotify.exe");
+        c.refresh();
+        assert_eq!(sent.kind("CH"), ["CH 1 - - 0 Spotify"]);
+        assert!(sent.kind("ART").is_empty()); // the console still shows it
+        assert_eq!(
+            c.snapshot().pages[0].faders[0]
+                .fader
+                .as_ref()
+                .unwrap()
+                .cover,
+            Some(format!("spotify.exe#{}", a.id))
+        );
+    }
+
+    #[test]
+    fn art_waits_its_turn_over_bluetooth_and_the_latest_cover_goes() {
+        let T {
+            mut c, sent, clock, ..
+        } = make();
+        c.set_art_gap(1.0);
+        c.refresh();
+        let t0 = clock.now();
+        let (a, b, x, y, z) = (
+            cover([255, 0, 0]),
+            cover([0, 255, 0]),
+            cover([0, 0, 255]),
+            cover([9, 9, 9]),
+            cover([200, 200, 0]),
+        );
+        let all = [&a, &b, &x, &y, &z];
+        c.set_covers(vec![
+            ("spotify.exe".into(), Some(a.clone())),
+            ("discord.exe".into(), Some(x.clone())),
+            ("chrome.exe".into(), Some(y.clone())),
+        ]);
+        assert_eq!(arts(&sent, &all), [format!("ART 2 {}", a.id)]);
+        assert_eq!(c.art_due(), Some(t0 + 1.0));
+        // the song changes twice within the second: only the last one counts
+        c.set_covers(vec![("spotify.exe".into(), Some(b.clone()))]);
+        clock.advance(0.5);
+        c.set_covers(vec![("spotify.exe".into(), Some(z.clone()))]);
+        assert_eq!(sent.kind("ART").len(), 1);
+        for _ in 0..3 {
+            clock.advance(0.5);
+            c.sync();
+        }
+        clock.advance(10.0);
+        c.sync();
+        c.sync();
+        assert_eq!(
+            arts(&sent, &all),
+            [
+                format!("ART 2 {}", a.id),
+                format!("ART 3 {}", x.id), // the faders take turns
+                format!("ART 4 {}", y.id),
+                format!("ART 2 {}", z.id), // the final cover, B never went
+            ]
+        );
+        assert_eq!(c.art_due(), None);
+        // taking a cover away isn't held back
+        sent.clear();
+        c.set_covers(vec![
+            ("discord.exe".into(), None),
+            ("chrome.exe".into(), None),
+        ]);
+        assert_eq!(sent.all(), ["ART 3", "ART 4"]);
+        // USB: no limit
+        c.set_art_gap(0.0);
+        c.set_covers(vec![
+            ("discord.exe".into(), Some(x.clone())),
+            ("chrome.exe".into(), Some(y.clone())),
+        ]);
+        assert_eq!(sent.kind("ART").len(), 4);
+    }
+
+    #[test]
+    fn the_wait_is_checked_on_the_clock() {
+        let T {
+            mut c, sent, clock, ..
+        } = make();
+        c.set_art_gap(1.0);
+        c.refresh();
+        c.set_covers(vec![
+            ("spotify.exe".into(), Some(cover([1, 1, 1]))),
+            ("discord.exe".into(), Some(cover([2, 2, 2]))),
+        ]);
+        let due = c.art_due().unwrap();
+        clock.advance(0.9);
+        c.sync();
+        assert_eq!(sent.kind("ART").len(), 1);
+        clock.advance(due - clock.now()); // exactly on time
+        c.sync();
+        assert_eq!(sent.kind("ART").len(), 2);
+        c.detach();
+        assert_eq!(c.art_due(), None);
+    }
+
+    #[test]
+    fn show_covers_off_sends_nothing_and_clears_what_was_sent() {
+        let T { mut c, sent, .. } = make_with(&APPS, |cfg| cfg.show_covers = false);
+        c.covers.insert("spotify.exe".into(), cover([30, 215, 96]));
+        c.refresh();
+        assert!(sent.kind("ART").is_empty());
+        assert_eq!(
+            c.snapshot().pages[0].faders[1]
+                .fader
+                .as_ref()
+                .unwrap()
+                .cover,
+            None
+        );
+        c.config.show_covers = true;
+        c.sync();
+        assert_eq!(sent.kind("ART").len(), 1);
+        sent.clear();
+        c.config.show_covers = false;
+        c.sync();
+        assert_eq!(sent.all(), ["ART 2"]);
+    }
+
+    #[test]
+    fn a_page_change_sends_the_new_pages_art() {
+        let T { mut c, sent, .. } = make();
+        let (s, g) = (cover([30, 215, 96]), cover([200, 0, 0]));
+        c.covers.insert("spotify.exe".into(), s.clone());
+        c.covers.insert("game.exe".into(), g.clone());
+        c.refresh();
+        assert_eq!(arts(&sent, &[&s, &g]), [format!("ART 2 {}", s.id)]);
+        sent.clear();
+        c.handle_line("ENCP 1"); // "More apps": Game, Obs64
+        assert!(position(&sent, &art_line(1, &g)) > position(&sent, "CH 1 - 60 0 Game"));
+        // Obs64 took Spotify's place: its CH cleared the cover there, nothing to clear by hand
+        assert_eq!(arts(&sent, &[&s, &g]), [format!("ART 1 {}", g.id)]);
+        sent.clear();
+        c.handle_line("ENCP -1");
+        assert_eq!(arts(&sent, &[&s, &g]), [format!("ART 2 {}", s.id)]);
+    }
+
+    #[test]
+    fn which_faders_show_an_apps_cover() {
+        let game_path = "C:/Games/steamapps/common/Cool/cool.exe";
+        let T {
+            mut c, fake, sent, ..
+        } = make_with(&APPS, |cfg| {
+            cfg.pages = vec![crate::config::Page::new(
+                "Mix",
+                vec![
+                    Slot::master(),
+                    Slot::joined("j1"),
+                    Slot::collection("games"),
+                    Slot::app("spotify.exe"),
+                ],
+            )];
+            cfg.joined = serde_json::from_value(json!([{"id": "j1", "name": "Voice",
+                "apps": ["discord.exe", "chrome.exe"], "color": ""}]))
+            .unwrap();
+            cfg.extra_pages = false;
+        });
+        let (web, game) = (cover([1, 100, 200]), cover([200, 100, 1]));
+        // the master never; a joined fader: any member's (here the second's)
+        c.covers.insert(MASTER.into(), cover([5, 5, 5]));
+        c.covers.insert("chrome.exe".into(), web.clone());
+        c.covers.insert("cool.exe".into(), game.clone());
+        c.refresh();
+        assert_eq!(arts(&sent, &[&web, &game]), [format!("ART 2 {}", web.id)]);
+        // a collection: the app it controls now
+        fake.add(Session::new("cool.exe", "Cool", 0.45, false).with_path(game_path));
+        c.icons.insert("cool.exe", None);
+        sent.clear();
+        c.refresh();
+        assert!(position(&sent, &art_line(3, &game)) > position(&sent, "CH 3 - 45 0 Cool"));
+        let snap = c.snapshot();
+        let shown = |i: usize| {
+            snap.pages[0].faders[i]
+                .fader
+                .as_ref()
+                .unwrap()
+                .cover
+                .clone()
+        };
+        assert_eq!(shown(0), None);
+        assert_eq!(shown(1), Some(format!("chrome.exe#{}", web.id)));
+        assert_eq!(shown(2), Some(format!("cool.exe#{}", game.id)));
+        assert_eq!(shown(3), None);
+        // the member whose icon the fader shows comes first
+        let mine = cover([7, 70, 170]);
+        sent.clear();
+        c.set_covers(vec![("discord.exe".into(), Some(mine.clone()))]);
+        assert_eq!(arts(&sent, &[&mine]), [format!("ART 2 {}", mine.id)]);
     }
 
     /// Replays `tests/fixtures/controller_trace.json`: random runs of the Python app's controller

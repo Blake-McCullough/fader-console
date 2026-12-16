@@ -157,6 +157,8 @@ struct H {
     audio: FakeAudio,
     events: Arc<Recorder>,
     dir: tempfile::TempDir,
+    /// Song cover changes, as the watcher sends them.
+    covers: mpsc::UnboundedSender<crate::covers::CoverUpdates>,
 }
 
 fn start(setup: impl FnOnce(&mut Config, &mut World)) -> H {
@@ -179,6 +181,7 @@ fn start_with_icons(lookup: IconLookup, setup: impl FnOnce(&mut Config, &mut Wor
         ends: ends_tx,
     });
     let events = Arc::new(Recorder::default());
+    let (covers, covers_rx) = mpsc::unbounded_channel();
     let (engine, task) = super::start(Options {
         config,
         audio: AudioSource::Inline(Box::new(audio.clone())),
@@ -188,6 +191,7 @@ fn start_with_icons(lookup: IconLookup, setup: impl FnOnce(&mut Config, &mut Wor
         icons: IconWorker::Inline(lookup),
         media: None,
         version: VERSION.into(),
+        covers: Some(covers_rx),
     });
     H {
         engine,
@@ -197,6 +201,7 @@ fn start_with_icons(lookup: IconLookup, setup: impl FnOnce(&mut Config, &mut Wor
         audio,
         events,
         dir,
+        covers,
     }
 }
 
@@ -1147,4 +1152,120 @@ fn program_names_like_the_python_app() {
     assert_eq!(normalise_program("game.EXE", true), "game.exe");
     assert_eq!(normalise_program("Spotify", false), "spotify");
     assert_eq!(normalise_program("  ", true), "");
+}
+
+// ---------------------------------------------------------------- song covers
+
+fn test_cover(rgb: [u8; 3]) -> crate::covers::Cover {
+    crate::covers::Cover::from_image(&image::RgbaImage::from_pixel(
+        70,
+        70,
+        image::Rgba([rgb[0], rgb[1], rgb[2], 255]),
+    ))
+}
+
+/// The console's lines that carry a picture, as (fader, cover id).
+fn pictures(lines: &[String], covers: &[&crate::covers::Cover]) -> Vec<(usize, String)> {
+    lines
+        .iter()
+        .filter(|l| l.starts_with("ART ") && l.len() > 10)
+        .map(|l| {
+            let n: usize = l.split(' ').nth(1).unwrap().parse().unwrap();
+            let c = covers
+                .iter()
+                .find(|c| **l == protocol::art(n, Some(&c.pixels)))
+                .expect("a picture that wasn't sent to the engine");
+            (n, c.id.clone())
+        })
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn song_covers_reach_the_console_and_the_window() {
+    let mut h = start(|_, w| w.usb = Some("COM5".into()));
+    let mut con = h.link().await;
+    settle().await;
+    con.drain();
+    let a = test_cover([30, 215, 96]);
+    h.covers
+        .send(vec![("spotify".into(), Some(a.clone()))])
+        .unwrap();
+    settle().await;
+    let lines = con.drain();
+    assert_eq!(pictures(&lines, &[&a]), [(1, a.id.clone())]);
+    let state = h.engine.state().await.unwrap();
+    assert_eq!(
+        state["pages"][0]["faders"][0]["fader"]["cover"],
+        json!(format!("spotify#{}", a.id))
+    );
+    assert_eq!(
+        state["pages"][0]["faders"][1]["fader"]["cover"],
+        Value::Null
+    );
+    // turned off in the window: taken off the console
+    h.call(Command::SetConfig {
+        key: "show_covers".into(),
+        value: json!(false),
+    })
+    .await
+    .unwrap();
+    assert_eq!(con.drain(), ["ART 1"]);
+    assert_eq!(h.saved()["show_covers"], json!(false));
+    h.call(Command::SetConfig {
+        key: "show_covers".into(),
+        value: json!(true),
+    })
+    .await
+    .unwrap();
+    assert_eq!(pictures(&con.drain(), &[&a]), [(1, a.id.clone())]);
+    // the player stops
+    h.covers.send(vec![("spotify".into(), None)]).unwrap();
+    settle().await;
+    assert_eq!(con.drain(), ["ART 1"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn over_bluetooth_one_cover_a_second_and_the_last_one_goes() {
+    let mut h = start(|c, w| {
+        c.transport = "ble".into();
+        w.ble = Some("AA:BB:CC:DD:EE:FF".into());
+    });
+    let mut ble = h.link().await;
+    settle().await;
+    ble.drain();
+    let t0 = Instant::now();
+    let (a, b, c, d) = (
+        test_cover([255, 0, 0]),
+        test_cover([0, 255, 0]),
+        test_cover([0, 0, 255]),
+        test_cover([90, 90, 0]),
+    );
+    let all = [&a, &b, &c, &d];
+    h.covers
+        .send(vec![
+            ("spotify".into(), Some(a.clone())),
+            ("discord".into(), Some(b.clone())),
+        ])
+        .unwrap();
+    settle().await;
+    assert_eq!(pictures(&ble.drain(), &all), [(1, a.id.clone())]);
+    // Spotify's song changes twice before Discord's turn
+    at(t0, 0.3).await;
+    h.covers
+        .send(vec![("spotify".into(), Some(c.clone()))])
+        .unwrap();
+    at(t0, 0.6).await;
+    h.covers
+        .send(vec![("spotify".into(), Some(d.clone()))])
+        .unwrap();
+    at(t0, 0.99).await;
+    assert!(pictures(&ble.drain(), &all).is_empty());
+    at(t0, 1.01).await;
+    assert_eq!(pictures(&ble.drain(), &all), [(2, b.id.clone())]);
+    at(t0, 1.99).await;
+    assert!(pictures(&ble.drain(), &all).is_empty());
+    at(t0, 2.01).await;
+    assert_eq!(pictures(&ble.drain(), &all), [(1, d.id.clone())]); // C never went
+    at(t0, 5.0).await;
+    assert!(pictures(&ble.drain(), &all).is_empty());
 }

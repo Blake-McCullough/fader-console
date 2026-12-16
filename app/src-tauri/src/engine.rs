@@ -41,6 +41,8 @@ pub const RETRY_EVERY: Duration = Duration::from_secs(3);
 /// Pause after a lost link before searching again.
 pub const AFTER_LOST: Duration = Duration::from_secs(1);
 pub const USB_CHECK_WHILE_BLE: Duration = Duration::from_secs(15);
+/// Over Bluetooth, at most one song cover picture this often.
+pub const BLE_ART_GAP: Duration = Duration::from_secs(1);
 /// The windows get at most 10 snapshots a second.
 pub const PUBLISH_EVERY: Duration = Duration::from_millis(100);
 /// The audio is never read more often than this.
@@ -119,6 +121,8 @@ pub struct Options {
     pub media: Option<crate::controller::MediaKeys>,
     /// Sent in `HELLO`.
     pub version: String,
+    /// Song cover changes (None: no covers).
+    pub covers: Option<crate::covers::CoverReceiver>,
 }
 
 // ---------------------------------------------------------------- commands
@@ -339,6 +343,9 @@ enum Event {
     PingDue,
     UsbFound,
     PublishDue,
+    Covers(Option<crate::covers::CoverUpdates>),
+    /// A song cover waiting for its turn (Bluetooth) may go now.
+    ArtDue,
 }
 
 struct Engine {
@@ -349,6 +356,9 @@ struct Engine {
     version: String,
     audio_name: String,
     commands: mpsc::UnboundedReceiver<Request>,
+    /// The controller's clock counts from here.
+    started: Instant,
+    covers: Option<crate::covers::CoverReceiver>,
 
     status: String,
     link: Option<Link>,
@@ -410,6 +420,8 @@ impl Engine {
             version: opts.version,
             audio_name: opts.audio_name,
             commands,
+            started,
+            covers: opts.covers,
             status: LOOKING.into(),
             link: None,
             last_rx: now,
@@ -450,6 +462,10 @@ impl Engine {
                 .map_or(Instant::now(), |t| t + PUBLISH_EVERY)
         });
         let next_poll = self.polling.is_none().then_some(self.next_poll);
+        let art_at = self
+            .c
+            .art_due()
+            .map(|t| self.started + Duration::from_secs_f64(t.max(0.0)));
         tokio::select! {
             r = self.commands.recv() => Event::Command(r),
             _ = sleep_opt(next_poll) => Event::PollDue,
@@ -461,6 +477,8 @@ impl Engine {
             _ = sleep_opt(self.next_ping) => Event::PingDue,
             _ = join_opt(&mut self.usb_watch) => Event::UsbFound,
             _ = sleep_opt(publish_at) => Event::PublishDue,
+            r = recv_covers(&mut self.covers) => Event::Covers(r),
+            _ = sleep_opt(art_at) => Event::ArtDue,
         }
     }
 
@@ -501,6 +519,9 @@ impl Engine {
                 self.end_session(AFTER_LOST);
             }
             Event::PublishDue => self.publish(),
+            Event::Covers(Some(updates)) => self.c.set_covers(updates),
+            Event::Covers(None) => self.covers = None,
+            Event::ArtDue => self.c.sync(),
         }
         if self.stopping {
             return;
@@ -640,6 +661,12 @@ impl Engine {
         self.c.attach(Box::new(move |line: &str| {
             let _ = out.send(line.to_string());
         }));
+        // over Bluetooth at most one song cover a second, so they don't crowd out the rest
+        self.c.set_art_gap(if link.kind == LinkKind::Ble {
+            BLE_ART_GAP.as_secs_f64()
+        } else {
+            0.0
+        });
         let now = Instant::now();
         self.last_rx = now;
         self.next_ping = Some(now + PING_EVERY);
@@ -1192,6 +1219,15 @@ async fn join_opt<T>(handle: &mut Option<JoinHandle<T>>) -> T {
             *handle = None;
             std::future::pending().await
         }
+    }
+}
+
+async fn recv_covers(
+    rx: &mut Option<crate::covers::CoverReceiver>,
+) -> Option<crate::covers::CoverUpdates> {
+    match rx {
+        Some(rx) => rx.recv().await,
+        None => std::future::pending().await,
     }
 }
 
