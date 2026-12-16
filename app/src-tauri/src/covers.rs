@@ -375,12 +375,25 @@ pub fn start() -> CoverReceiver {
 /// For `--diagnose`: whether covers can be read here (Ok: what was found), or why not. No
 /// player running is fine.
 pub fn availability() -> Result<String, String> {
-    #[cfg(windows)]
-    return windows::availability();
-    #[cfg(target_os = "linux")]
-    return linux::availability();
-    #[cfg(not(any(windows, target_os = "linux")))]
-    Err("not on this system".into())
+    // asked on a thread of its own, so a system service that never answers can't hold up the
+    // report (CI runs it as a smoke test)
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("covers-check".into())
+        .spawn(move || {
+            #[cfg(windows)]
+            let found = windows::availability();
+            #[cfg(target_os = "linux")]
+            let found = linux::availability();
+            #[cfg(not(any(windows, target_os = "linux")))]
+            let found: Result<String, String> = Err("not on this system".into());
+            let _ = tx.send(found);
+        });
+    if let Err(e) = spawned {
+        return Err(e.to_string());
+    }
+    rx.recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap_or_else(|_| Err("no answer within 5 s".into()))
 }
 
 #[cfg(test)]
