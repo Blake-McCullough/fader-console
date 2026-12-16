@@ -161,6 +161,52 @@ cargo run -- --apps                                        # master, spotify, fi
 cargo test --lib live_pulseaudio -- --ignored --nocapture  # sets and mutes, checked with pactl
 ```
 
+## Song covers
+
+New in this app (the Python one never sends `ART`): the cover of what an app is playing shows on
+its fader screen in place of its icon, and on its fader card and tray row in the windows.
+"Show song covers on the console" (`show_covers`) turns it off; turning it off takes the
+covers off the console.
+
+- **Windows:** the system's media sessions (what the volume flyout's media controls show). A
+  session belongs to the app whose exe name matches its id, with or without `.exe` (`Spotify.exe`,
+  `Chrome`, `MSEdge`); a Store app's to the running exes of its package; Firefox's (a hash) is
+  looked up under `HKCU`/`HKLM\Software\Mozilla\Firefox\TaskBarIDs`.
+- **Linux:** every MPRIS player on the session bus. A player belongs to the app named by its
+  `DesktopEntry`, else by the program that owns its bus name (`/proc/<pid>/exe`, as the audio
+  keys apps), else by its bus name (`org.mpris.MediaPlayer2.<name>`). `file://` covers are read,
+  `http(s)://` ones downloaded (5 s to connect, 10 s in all, at most 8 MB).
+- Only players that are playing or paused have a cover: it goes when playback stops or the
+  player closes. Both watchers wake on the system's change events; neither polls.
+- On the console: `ART n 64 64 <pixels>` after the fader's `CH` (made exactly like icons), `ART n`
+  when the app has no cover any more, and again after any `CH` that changes the name or icon
+  (the console drops the cover then). A fader shows the cover of the app whose icon it shows,
+  else of another app it controls (a joined group's members in order, the app a collection
+  controls); never on the master fader. Over Bluetooth at most one picture a second: faders
+  take turns and the latest cover is the one that goes.
+- The window loads covers from `cover://<key>#<cover id>` (the id only changes the address when
+  the picture changes).
+- `--diagnose` says `song covers: ok (MPRIS, 1 player(s) running)` or `unavailable (why)`.
+
+### Trying covers without a player (Linux)
+
+A pretend MPRIS player (`cargo run --example fake_mpris -- <name> [picture]`; type `art <file>`,
+`noart`, `play`, `pause`, `stop`) on a session bus of its own, with the pretend console and the
+made-up audio (whose apps are spotify, discord and firefox):
+
+```
+cd app/src-tauri && cargo build --examples
+export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/fc-bus
+dbus-daemon --session --nofork --address $DBUS_SESSION_BUS_ADDRESS &
+cargo run --example fake_console                                    # terminal 1: note the port
+cargo run --example fake_mpris -- spotify                           # terminal 2
+FADER_CONSOLE_FAKE_AUDIO=1 cargo run -- --no-tray -v --usb /dev/pts/N   # terminal 3
+cargo test --lib live_mpris -- --ignored                            # the watcher against it, by itself
+```
+
+The console gets `CH 1 - 80 0 Spotify`, then `ART 1 64 64 …`; `stop` in the player's terminal
+sends `ART 1`.
+
 ## Notes
 
 - Tauri only accepts letters, digits, `-` and `.` in its app identifier, so `tauri.conf.json`
