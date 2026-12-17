@@ -710,6 +710,7 @@ pub fn run(
             change_setting,
             reload_console_settings,
             check_console_updates,
+            update_console,
             set_preview,
             want_icons,
             reconnect,
@@ -1003,6 +1004,11 @@ async fn reload_console_settings(engine: State<'_, EngineHandle>) -> Answer {
 #[tauri::command]
 async fn check_console_updates(engine: State<'_, EngineHandle>) -> Answer {
     engine.call(Command::CheckConsoleUpdates).await
+}
+
+#[tauri::command]
+async fn update_console(engine: State<'_, EngineHandle>) -> Answer {
+    engine.call(Command::UpdateConsole).await
 }
 
 #[tauri::command]

@@ -154,6 +154,39 @@ pub struct UpdateState {
     pub can_install: bool,
 }
 
+/// A console firmware update from the app, for the windows.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct ConsoleUpdate {
+    pub version: String,
+    /// "downloading", "sending", "done" or "failed"
+    pub stage: String,
+    /// 0-1 through the stage
+    pub progress: f64,
+    pub message: String,
+}
+
+/// Seconds without an answer before the console is asked again, and how many times.
+const FW_WAIT: f64 = 5.0;
+const FW_TRIES: u32 = 3;
+/// `FW NAK`s in a row (damaged pieces) before giving up.
+const FW_NAKS: u32 = 10;
+
+/// The firmware the app is sending the console (see docs/protocol.md): one piece at a time,
+/// each only after the console has written the last one (on the USB-serial port, what comes
+/// while it writes flash could be lost).
+struct FwSend {
+    version: String,
+    data: std::sync::Arc<Vec<u8>>,
+    /// Sent so far and acknowledged.
+    acked: usize,
+    /// Waiting for: `FW READY` (begun), each `FW ACK`, then `FW DONE` (ended).
+    begun: bool,
+    ended: bool,
+    asked_at: f64,
+    tries: u32,
+    naks: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SessionView {
     pub key: String,
@@ -253,6 +286,10 @@ pub struct Snapshot {
     pub areas: Vec<Area>,
     pub restarting: bool,
     pub update: UpdateState,
+    /// A console firmware update from the app (None: none this run).
+    pub console_update: Option<ConsoleUpdate>,
+    /// The newest release when it's newer than the console's firmware (the engine fills it in).
+    pub console_latest: Option<String>,
     /// Which audio backend reads the volumes (the engine fills it in).
     pub audio_backend: String,
     pub config: Config,
@@ -296,6 +333,10 @@ pub struct Controller {
     pub fader_covers: bool,
     /// What the volume overlay should show now (the console changed something).
     overlay: Option<Overlay>,
+    /// Firmware being sent to the console: nothing else is sent meanwhile.
+    fw: Option<FwSend>,
+    /// The last console firmware update from the app (the engine sets the download stage).
+    pub console_update: Option<ConsoleUpdate>,
     pub mode: String,
     pub console_version: Option<String>,
     icon_jobs: HashSet<String>,
@@ -351,6 +392,8 @@ impl Controller {
             now_art_sent: None,
             fader_covers: false,
             overlay: None,
+            fw: None,
+            console_update: None,
             mode: "pc".into(),
             console_version: None,
             icon_jobs: HashSet::new(),
@@ -416,6 +459,9 @@ impl Controller {
     pub fn detach(&mut self) {
         self.send = None;
         self.art_waiting = false;
+        if self.fw.is_some() {
+            self.fw_failed("the link dropped (the console keeps its firmware)");
+        }
     }
 
     /// Seconds between two pictures (`ART` with pixels) on this link: 1 over Bluetooth, so
@@ -447,6 +493,155 @@ impl Controller {
     /// True once after the console said something the status line shows (HELLO, MODE, RESTART).
     pub fn take_status_changed(&mut self) -> bool {
         std::mem::take(&mut self.status_changed)
+    }
+
+    // ------------------------------------------------------------ firmware from the app
+
+    /// Firmware is being sent to the console.
+    pub fn fw_busy(&self) -> bool {
+        self.fw.is_some()
+    }
+
+    /// Sends `data` (an app image) to the console to install; see docs/protocol.md.
+    pub fn send_firmware(&mut self, version: &str, data: std::sync::Arc<Vec<u8>>) {
+        if self.send.is_none() {
+            self.console_update = Some(ConsoleUpdate {
+                version: version.into(),
+                stage: "failed".into(),
+                message: "The console isn't connected.".into(),
+                ..ConsoleUpdate::default()
+            });
+            return;
+        }
+        log::info!(
+            "sending firmware {version} to the console ({} bytes)",
+            data.len()
+        );
+        self.console_update = Some(ConsoleUpdate {
+            version: version.into(),
+            stage: "sending".into(),
+            progress: 0.0,
+            message: String::new(),
+        });
+        self.fw = Some(FwSend {
+            version: version.into(),
+            data,
+            acked: 0,
+            begun: false,
+            ended: false,
+            asked_at: (self.clock)(),
+            tries: 0,
+            naks: 0,
+        });
+        self.fw_ask();
+    }
+
+    /// (Again) what the console is waiting for: the start, the next piece or the end.
+    fn fw_ask(&mut self) {
+        let Some(fw) = &mut self.fw else { return };
+        fw.asked_at = (self.clock)();
+        let line = if !fw.begun {
+            protocol::fw_begin(fw.data.len(), &fw.version)
+        } else if fw.acked < fw.data.len() {
+            let end = (fw.acked + protocol::FW_CHUNK).min(fw.data.len());
+            protocol::fw_data(fw.acked, &fw.data[fw.acked..end])
+        } else {
+            fw.ended = true;
+            protocol::fw_end()
+        };
+        self.send(&line);
+    }
+
+    /// `FW READY`, `FW ACK <n>`, `FW NAK <n>`, `FW DONE` or `FW ERR <why>` from the console.
+    fn fw_answer(&mut self, args: &[String]) {
+        let Some(fw) = &mut self.fw else { return };
+        let n = args.get(1).and_then(|a| a.parse::<usize>().ok());
+        match args[0].as_str() {
+            "READY" => {
+                fw.begun = true;
+                fw.tries = 0;
+                self.fw_ask();
+            }
+            "ACK" => {
+                let Some(n) = n.filter(|&n| n > fw.acked && n <= fw.data.len()) else {
+                    return;
+                };
+                fw.acked = n;
+                fw.tries = 0;
+                fw.naks = 0;
+                let progress = n as f64 / fw.data.len() as f64;
+                if let Some(u) = &mut self.console_update {
+                    u.progress = progress;
+                }
+                self.fw_ask();
+            }
+            "NAK" => {
+                // a piece came damaged (or out of turn): again from where the console is
+                fw.naks += 1;
+                if fw.naks > FW_NAKS {
+                    self.fw_failed("too many pieces arrived damaged");
+                    return;
+                }
+                if let Some(n) = n.filter(|&n| n <= fw.data.len()) {
+                    fw.acked = n;
+                }
+                self.fw_ask();
+            }
+            "DONE" => {
+                let version = fw.version.clone();
+                log::info!("the console installed firmware {version}; it restarts");
+                self.fw = None;
+                self.console_update = Some(ConsoleUpdate {
+                    version: version.clone(),
+                    stage: "done".into(),
+                    progress: 1.0,
+                    message: format!("Installed {version}. The console is restarting."),
+                });
+            }
+            "ERR" => {
+                let why = args[1..].join(" ");
+                self.fw_failed(&format!("the console said: {why}"));
+            }
+            _ => {}
+        }
+    }
+
+    fn fw_failed(&mut self, why: &str) {
+        let Some(fw) = self.fw.take() else { return };
+        log::warn!("console firmware update failed: {why}");
+        self.console_update = Some(ConsoleUpdate {
+            version: fw.version,
+            stage: "failed".into(),
+            progress: 0.0,
+            message: format!("The update didn't go through: {why}."),
+        });
+        if self.send.is_some() {
+            self.send(&protocol::fw_abort());
+            self.sync(); // everything that changed meanwhile
+        }
+    }
+
+    /// Asks again what got no answer in [`FW_WAIT`] seconds; gives up after [`FW_TRIES`].
+    pub fn fw_tick(&mut self) {
+        let now = (self.clock)();
+        let Some(fw) = &mut self.fw else { return };
+        if now - fw.asked_at < FW_WAIT {
+            return;
+        }
+        fw.tries += 1;
+        if fw.tries > FW_TRIES {
+            let why = if fw.begun {
+                "the console stopped answering"
+            } else {
+                "the console didn't answer (its firmware may be too old to be updated from the app)"
+            };
+            self.fw_failed(why);
+            return;
+        }
+        if fw.ended {
+            fw.ended = false; // FWEND again (installing takes a moment; asking twice is harmless)
+        }
+        self.fw_ask();
     }
 
     /// What the volume overlay should show, once after the console changed a volume or a mute.
@@ -681,8 +876,8 @@ impl Controller {
         for key in wanted {
             self.want_icon(Some(&key));
         }
-        if self.send.is_none() {
-            return;
+        if self.send.is_none() || self.fw.is_some() {
+            return; // nothing else while firmware goes (it's all sent again after)
         }
         let page = self.pages[self.page].clone();
         let sub = if self.pages.len() > 1 {
@@ -1019,6 +1214,7 @@ impl Controller {
                 }
             }
             "SETEND" => self.settings_loaded = true,
+            "FW" if !args.is_empty() => self.fw_answer(args),
             // the console lost what it showed (a long silence, or it restarted while the link
             // stayed up): everything again, as for a new connection
             "SENDALL" => {
@@ -1342,6 +1538,8 @@ impl Controller {
             areas: self.areas.clone(),
             restarting: self.restarting,
             update: UpdateState::default(),
+            console_update: self.console_update.clone(),
+            console_latest: None,
             audio_backend: String::new(),
             config: self.config.clone(),
             platform: if cfg!(windows) { "windows" } else { "linux" }.into(),
@@ -1592,6 +1790,84 @@ mod tests {
         assert!(approx(fake.get("spotify.exe").volume, 0.25));
         c.refresh();
         assert!(sent.kind("VOL").is_empty());
+    }
+
+    #[test]
+    fn firmware_goes_to_the_console_piece_by_piece() {
+        let T { mut c, sent, .. } = make();
+        c.refresh();
+        let image: Vec<u8> = (0..10_000u32).map(|i| (i * 13) as u8).collect();
+        let data = std::sync::Arc::new(image.clone());
+        sent.clear();
+        c.send_firmware("0.4.7", data);
+        assert_eq!(sent.all(), ["FWBEGIN 10000 0.4.7"]);
+        assert_eq!(c.snapshot().console_update.unwrap().stage, "sending");
+        // nothing else goes meanwhile
+        c.refresh();
+        c.sync();
+        assert_eq!(sent.all().len(), 1);
+        sent.clear();
+        c.handle_line("FW READY");
+        assert_eq!(sent.all(), [protocol::fw_data(0, &image[..4096])]);
+        sent.clear();
+        c.handle_line("FW ACK 4096");
+        assert_eq!(sent.all(), [protocol::fw_data(4096, &image[4096..8192])]);
+        assert!((c.snapshot().console_update.unwrap().progress - 0.4096).abs() < 1e-9);
+        // a damaged piece is sent again
+        sent.clear();
+        c.handle_line("FW NAK 4096");
+        assert_eq!(sent.all(), [protocol::fw_data(4096, &image[4096..8192])]);
+        sent.clear();
+        c.handle_line("FW ACK 8192");
+        assert_eq!(sent.all(), [protocol::fw_data(8192, &image[8192..])]);
+        // an old ACK changes nothing
+        sent.clear();
+        c.handle_line("FW ACK 4096");
+        assert!(sent.all().is_empty());
+        c.handle_line("FW ACK 10000");
+        assert_eq!(sent.all(), ["FWEND"]);
+        c.handle_line("FW DONE");
+        let done = c.snapshot().console_update.unwrap();
+        assert_eq!((done.stage.as_str(), done.progress), ("done", 1.0));
+        assert!(!c.fw_busy());
+    }
+
+    #[test]
+    fn a_console_that_stops_answering_keeps_its_firmware() {
+        let T {
+            mut c, sent, clock, ..
+        } = make();
+        c.refresh();
+        let data = std::sync::Arc::new(vec![0xE9u8; 5000]);
+        // old firmware doesn't answer FWBEGIN: asked 3 more times, then given up
+        sent.clear();
+        c.send_firmware("0.4.7", data.clone());
+        for _ in 0..3 {
+            clock.advance(FW_WAIT + 0.1);
+            c.fw_tick();
+        }
+        assert_eq!(sent.kind("FWBEGIN").len(), 4);
+        clock.advance(FW_WAIT + 0.1);
+        c.fw_tick();
+        let failed = c.snapshot().console_update.unwrap();
+        assert_eq!(failed.stage, "failed");
+        assert!(failed.message.contains("too old"), "{}", failed.message);
+        assert!(sent.has("FWABORT"));
+        assert!(!c.fw_busy());
+        // the console says no
+        c.send_firmware("0.4.7", data.clone());
+        c.handle_line("FW ERR can't start: Not Enough Space");
+        assert!(c
+            .snapshot()
+            .console_update
+            .unwrap()
+            .message
+            .contains("Not Enough Space"));
+        // the link drops halfway
+        c.send_firmware("0.4.7", data);
+        c.handle_line("FW READY");
+        c.detach();
+        assert_eq!(c.snapshot().console_update.unwrap().stage, "failed");
     }
 
     #[test]

@@ -33,6 +33,24 @@ Unknown messages are ignored in both directions. Fader / channel numbers start a
 
 Icon ids: 1–24 characters, letters, digits, `-` or `_`.
 
+### Firmware from the PC (0.4.7 and newer)
+
+The PC app downloads the console's firmware (`fader-console-esp32s3.bin` from a release) and
+sends it over the link: the console needs no Wi-Fi and no TLS connection to GitHub, and its
+settings stay (only the spare app slot is written, as for an update over Wi-Fi). One piece at a
+time: the next goes only after the console has written the last (on the USB-serial port, bytes
+that arrive while it writes flash could be lost).
+
+| Message | Meaning |
+|---|---|
+| `FWBEGIN <size> [version]` | Start an update of *size* bytes. The console answers `FW READY` (or `FW ERR <why>`), locks its main screen and shows the progress. |
+| `FWDATA <offset> <length> <crc32> <base64>` | One piece (up to 4096 bytes) at *offset*, *crc32* in hex (as zip computes it). The console answers `FW ACK <bytes so far>`, or `FW NAK <bytes so far>` when the piece came damaged or out of turn (send from there again). |
+| `FWEND` | All sent: the console checks and installs it, answers `FW DONE`, says `RESTART` and restarts. |
+| `FWABORT` | Stop; the console keeps its firmware. It also gives up by itself after 20 s without a piece. |
+
+The PC asks again after 5 s without an answer (3 times). Firmware from before 0.4.7 doesn't
+answer `FWBEGIN`; the app then leaves updating to the console (`UPDATE`, over its Wi-Fi).
+
 ## Console → PC
 
 | Message | Meaning |
@@ -48,7 +66,7 @@ Icon ids: 1–24 characters, letters, digits, `-` or `_`.
 | `PONG` | Reply to `PING`. |
 | `SENDALL` | The console has none of the channels, page, master or what's playing any more (it cleared them after 10 s of silence, or it restarted while the PC stayed connected, as on the USB-serial port) and the PC carried on without a new `HELLO`: send everything again. |
 | `SET <key> <value>` | A setting's value (reply to `GETSET` or `SET`). |
-| `INFO <key> <value>` | Read-only state, with `GETSET`: `wifi` (network name or `-`), `ip`, `ha` (`online`, `offline` or `off`), `main` (main screen size, e.g. `240x320`), `update` (the last update check's result, e.g. `Up to date (0.4.1)`; also sent after `UPDATE`), `reset` (why the console last started: `power on`, `reset button`, `restarted itself`, `crash`, `task watchdog`, `power dip (brownout)`, ...), `uptime` (seconds since), `heap` (memory left: internal RAM free and its largest piece, PSRAM free; TLS for the update check needs internal RAM). |
+| `INFO <key> <value>` | Read-only state, with `GETSET`: `wifi` (network name or `-`), `ip`, `ha` (`online`, `offline` or `off`), `main` (main screen size, e.g. `240x320`), `update` (the last update check's result, e.g. `Up to date (0.4.1)`; also sent after `UPDATE`), `reset` (why the console last started: `power on`, `reset button`, `restarted itself`, `crash`, `task watchdog`, `power dip (brownout)`, ...), `uptime` (seconds since), `heap` (memory left: internal RAM free and its largest piece, PSRAM free; TLS for the update check needs internal RAM), `temp` (the chip's temperature, °C). |
 | `SETEND` | End of the `GETSET` reply. |
 | `RESTART` | The setting just changed needs a restart; the console restarts in about a second. |
 | `AREA <id> <hidden 0\|1> <name…>` | A Home Assistant area with lights. |

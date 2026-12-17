@@ -139,6 +139,8 @@ export function fakeSnapshot(): Snapshot {
     ],
     restarting: false,
     update: { available: false, version: null, busy: false, message: "", can_install: true },
+    console_update: null,
+    console_latest: null,
     audio_backend: "fake",
     config,
     platform: "linux",

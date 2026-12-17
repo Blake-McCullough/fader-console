@@ -112,12 +112,23 @@
   }
 
   // ------------------------------------------------------------ sliders wired the other way round
-  // A bitmask: fader 1 is bit 0. Older firmware doesn't have the setting.
-  const reverse = $derived(Number(cs.faderReverse ?? 0));
+  // A bitmask: fader 1 is bit 0. Older firmware doesn't have the setting. What was just sent
+  // counts until the console says it back, so two quick ticks don't undo each other.
+  let revSent = $state<number | null>(null);
+  const reverse = $derived(revSent ?? Number(cs.faderReverse ?? 0));
+  $effect(() => {
+    if (revSent !== null && Number(cs.faderReverse ?? 0) === revSent) revSent = null;
+  });
   function setReverse(n: number, on: boolean) {
     const mask = on ? reverse | (1 << n) : reverse & ~(1 << n);
+    revSent = mask;
     api.changeSetting("faderReverse", mask);
   }
+
+  // ------------------------------------------------------------ the console's firmware
+  const cu = $derived(snap.console_update);
+  const fwBusy = $derived(!!cu && (cu.stage === "downloading" || cu.stage === "sending"));
+  const fwPct = $derived(cu ? Math.round(cu.progress * 100) : 0);
 
   // ------------------------------------------------------------ the console's Wi-Fi
   let ssid = $state("");
@@ -221,8 +232,9 @@
     <h2 id="conn-title">Connection</h2>
     <div class="state" aria-live="polite">
       <p>{snap.status}</p>
-      {#if snap.console_version}<p>Console firmware {snap.console_version}</p>{/if}
-      {#if info.update}<p>Console updates: {info.update}</p>{/if}
+      {#if snap.console_version}
+        <p>Console firmware {snap.console_version}{#if info.temp} · {info.temp} °C{/if}</p>
+      {/if}
       {#if snap.attached && snap.mode === "home"}
         <p>The console is in smart home mode: switch it to PC volume in its menu.</p>
       {/if}
@@ -253,13 +265,39 @@
     <div class="buttons">
       <button type="button" class="raised" onclick={() => api.reconnect()}>Reconnect</button>
       <button type="button" class="raised" onclick={() => api.forgetBle()}>Forget Bluetooth console</button>
-      <button
-        type="button"
-        class="raised"
-        disabled={!snap.attached || !snap.settings_loaded}
-        title="The console looks for new firmware online (over its Wi-Fi) and installs it"
-        onclick={() => api.checkConsoleUpdates()}>Check the console for updates</button
-      >
+    </div>
+    <div class="fw" aria-live="polite">
+      {#if fwBusy && cu}
+        <p>
+          {cu.stage === "downloading" ? "Downloading" : "Sending the console"} firmware {cu.version}… {fwPct}%
+        </p>
+        <div
+          class="bar"
+          role="progressbar"
+          aria-label="Console update"
+          aria-valuemin="0"
+          aria-valuemax="100"
+          aria-valuenow={fwPct}
+        >
+          <div style:width="{fwPct}%"></div>
+        </div>
+        <p class="hint">Keep the console plugged in. The faders still work; it restarts once it's done.</p>
+      {:else}
+        {#if snap.console_latest}<p>Console firmware {snap.console_latest} is out.</p>{/if}
+        {#if cu?.message}<p class:err={cu.stage === "failed"}>{cu.message}</p>{/if}
+        {#if info.update && !cu}<p class="small">The console's own check: {info.update}</p>{/if}
+        <div class="buttons">
+          <button
+            type="button"
+            class="raised"
+            class:primary={!!snap.console_latest}
+            disabled={!snap.attached || !snap.settings_loaded}
+            title="Over USB the app sends the console its new firmware; otherwise the console fetches it over its Wi-Fi"
+            onclick={() => api.updateConsole()}
+            >{snap.console_latest ? `Update the console to ${snap.console_latest}` : "Check the console for updates"}</button
+          >
+        </div>
+      {/if}
     </div>
     <p class="hint">
       Over Bluetooth the console only talks to the first PC that connects. To move it to another PC, use “Pair new PC”
@@ -307,7 +345,7 @@
             {"faderReverse" in cs ? "reversing the knob" : "reversing the sliders and the knob"}. It
             updates itself every few hours; to update it now:
           </p>
-          <button type="button" class="raised primary" onclick={() => api.checkConsoleUpdates()}
+          <button type="button" class="raised primary" onclick={() => api.updateConsole()}
             >Update the console now</button
           >
           {#if info.update}<span class="small">{info.update}</span>{/if}
@@ -689,6 +727,35 @@
   .group-label {
     font-size: 14px;
     margin-right: 6px;
+  }
+
+  .fw {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .fw p {
+    margin: 0;
+    font-size: 14px;
+  }
+
+  .fw .err {
+    color: var(--mute-text);
+  }
+
+  .bar {
+    height: 6px;
+    border-radius: 3px;
+    background: var(--track);
+    overflow: hidden;
+    max-width: 420px;
+  }
+
+  .bar div {
+    height: 100%;
+    background: var(--accent);
+    transition: width 0.2s linear;
   }
 
   .opt.off {

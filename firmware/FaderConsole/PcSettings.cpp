@@ -77,6 +77,7 @@ static void sendInfo() {
   PcLink::send("INFO main " + String(Screens::MW) + "x" + String(Screens::MH));
   PcLink::send("INFO update " + OtaUpdate::status());
   PcLink::send(String("INFO reset ") + resetReason());
+  PcLink::send("INFO temp " + String(temperatureRead(), 0));   // the chip's own sensor, degrees C
   PcLink::send("INFO uptime " + String(millis() / 1000));
   // memory left: internal RAM (Wi-Fi, Bluetooth and TLS need it) and the largest piece of it
   PcLink::send("INFO heap " + String(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024) + " KB free, " +

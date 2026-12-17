@@ -237,6 +237,9 @@ pub enum Command {
     ReloadConsoleSettings,
     /// Ask the console to check for new firmware now (and install it).
     CheckConsoleUpdates,
+    /// Update the console's firmware from the app over USB (firmware from before that: the
+    /// console checks over Wi-Fi itself, as `CheckConsoleUpdates`).
+    UpdateConsole,
     /// The window shows the Faders page (previews stream only then, and only over USB).
     SetPreview {
         on: bool,
@@ -386,6 +389,17 @@ enum UpdateNews {
     Checked(Result<Option<UpdateInfo>, UpdateError>),
     Progress(String),
     Installed(Result<After, UpdateError>),
+    /// Fraction of the console firmware downloaded.
+    FirmwareProgress(f64),
+    /// The console firmware (version, image), downloaded and checked.
+    Firmware(Result<(String, Vec<u8>), UpdateError>),
+}
+
+/// Console firmware this new or newer takes firmware from the app (FWBEGIN, docs/protocol.md).
+const FIRMWARE_FROM_APP_SINCE: (u64, u64, u64) = (0, 4, 7);
+
+fn takes_firmware_from_app(console: &str) -> bool {
+    updater::parse_version(console).is_some_and(|v| v >= FIRMWARE_FROM_APP_SINCE)
 }
 
 /// The updater's state, as the Python app's `Updater` keeps it.
@@ -450,6 +464,12 @@ struct Engine {
     ble_quick_closes: u32,
     /// Automatic mode doesn't try Bluetooth until then.
     ble_rest_until: Option<Instant>,
+    /// Console firmware is being downloaded.
+    fw_downloading: bool,
+    /// Update the console once the release check that was asked for is done.
+    fw_after_check: bool,
+    /// The version the console was last updated to automatically (tried once a run).
+    fw_auto_tried: Option<String>,
     /// A link being closed; the next search waits for it (the port must be free to probe).
     closing: Option<JoinHandle<()>>,
 
@@ -535,6 +555,9 @@ impl Engine {
             link_since: None,
             ble_quick_closes: 0,
             ble_rest_until: None,
+            fw_downloading: false,
+            fw_after_check: false,
+            fw_auto_tried: None,
             closing: None,
             next_poll: now,
             polling: None,
@@ -639,7 +662,10 @@ impl Engine {
                 self.count_quick_close();
                 self.end_session(AFTER_LOST);
             }
-            Event::PingDue => self.ping(),
+            Event::PingDue => {
+                self.ping();
+                self.c.fw_tick();
+            }
             Event::UsbFound => {
                 self.usb_watch = None;
                 log::info!("console found on USB, switching from Bluetooth");
@@ -673,6 +699,7 @@ impl Engine {
 
     /// What every event may have changed: the status line, icons to look up, previews.
     fn after_event(&mut self) {
+        self.maybe_update_console();
         if self.c.take_status_changed() && self.link.is_some() {
             self.update_status();
         }
@@ -946,6 +973,7 @@ impl Engine {
         });
         snap.audio_backend = self.audio_name.clone();
         snap.update = self.updates.view();
+        snap.console_latest = self.console_latest();
         snap.autostart = self.autostart_on;
         snap
     }
@@ -1025,6 +1053,120 @@ impl Engine {
         Ok(Value::Null)
     }
 
+    // ------------------------------------------------------------ the console's firmware
+
+    /// The newest release's version when it's newer than the console's firmware.
+    fn console_latest(&self) -> Option<String> {
+        let console = self.c.console_version.as_deref()?;
+        let info = self.updates.info.as_ref()?;
+        (updater::is_newer(&info.version, console) && !info.firmware_url.is_empty())
+            .then(|| info.version.clone())
+    }
+
+    fn console_update_note(&mut self, version: &str, stage: &str, message: &str) {
+        self.c.console_update = Some(crate::controller::ConsoleUpdate {
+            version: version.into(),
+            stage: stage.into(),
+            progress: if stage == "done" { 1.0 } else { 0.0 },
+            message: message.into(),
+        });
+    }
+
+    /// Updates the console to the newest release: the app downloads the firmware and sends it
+    /// over USB. Over Bluetooth, or with firmware from before updates from the app, the console
+    /// is asked to check over Wi-Fi itself (`manual` only).
+    fn update_console(&mut self, manual: bool) -> Reply {
+        if self.c.fw_busy() || self.fw_downloading {
+            return Ok(Value::Null);
+        }
+        let Some(console) = self.c.console_version.clone() else {
+            return Err("The console isn't connected.".into());
+        };
+        let usb = self.link.as_ref().is_some_and(|l| l.kind == LinkKind::Usb);
+        if !usb || !takes_firmware_from_app(&console) {
+            if manual {
+                self.c.check_console_updates();
+            }
+            return Ok(Value::Null);
+        }
+        let Some(info) = self.updates.info.clone() else {
+            if manual {
+                // no release known yet: look first, then update
+                self.fw_after_check = true;
+                self.check_updates(None);
+            }
+            return Ok(Value::Null);
+        };
+        if !updater::is_newer(&info.version, &console) {
+            if manual {
+                self.console_update_note(
+                    &console,
+                    "done",
+                    &format!("The console is up to date ({console})."),
+                );
+            }
+            return Ok(Value::Null);
+        }
+        let Some(backend) = self.updates.backend.clone() else {
+            return Err("Updates aren't available here.".into());
+        };
+        self.fw_downloading = true;
+        self.console_update_note(&info.version, "downloading", "");
+        log::info!("downloading console firmware {}", info.version);
+        let tx = self.updates.tx.clone();
+        tokio::spawn(async move {
+            let progress_tx = tx.clone();
+            let shown = Arc::new(std::sync::Mutex::new(-1i64));
+            let progress = Box::new(move |f: f64| {
+                let percent = (f * 100.0) as i64;
+                let mut last = shown.lock().unwrap();
+                if *last != percent {
+                    *last = percent;
+                    let _ = progress_tx.send(UpdateNews::FirmwareProgress(f));
+                }
+            });
+            let version = info.version.clone();
+            let result = backend
+                .firmware(info, progress)
+                .await
+                .map(|data| (version, data));
+            let _ = tx.send(UpdateNews::Firmware(result));
+        });
+        Ok(Value::Null)
+    }
+
+    /// A console that's older than the newest release, connected over USB, with "Install
+    /// console firmware updates automatically" on, is updated from the app (once a run for each
+    /// version, so a failing update isn't tried again and again).
+    fn maybe_update_console(&mut self) {
+        if self.c.fw_busy() || self.fw_downloading || !self.c.settings_loaded {
+            return;
+        }
+        if self
+            .c
+            .console_settings
+            .get("autoUpdate")
+            .map(String::as_str)
+            != Some("1")
+        {
+            return;
+        }
+        let Some(latest) = self.console_latest() else {
+            return;
+        };
+        let usb = self.link.as_ref().is_some_and(|l| l.kind == LinkKind::Usb);
+        let console = self.c.console_version.clone().unwrap_or_default();
+        if !usb
+            || !takes_firmware_from_app(&console)
+            || self.fw_auto_tried.as_deref() == Some(&latest)
+        {
+            return;
+        }
+        log::info!("the console has {console}, {latest} is out: updating it");
+        self.fw_auto_tried = Some(latest);
+        let _ = self.update_console(false);
+    }
+
     fn update_news(&mut self, news: UpdateNews) {
         let u = &mut self.updates;
         match news {
@@ -1047,6 +1189,10 @@ impl Engine {
                         u.state = e.0;
                     }
                 }
+                if std::mem::take(&mut self.fw_after_check) {
+                    let _ = self.update_console(true);
+                }
+                let u = &mut self.updates;
                 for tx in u.waiting.drain(..) {
                     let _ = tx.send(Ok(Value::Null));
                 }
@@ -1059,6 +1205,38 @@ impl Engine {
                     log::info!("installing the update at once ({})", updater::INSTALL_ENV);
                     if let Err(e) = self.install_update() {
                         log::warn!("{e}");
+                    }
+                }
+            }
+            UpdateNews::FirmwareProgress(f) => {
+                if let Some(cu) = self
+                    .c
+                    .console_update
+                    .as_mut()
+                    .filter(|cu| cu.stage == "downloading")
+                {
+                    cu.progress = f;
+                }
+            }
+            UpdateNews::Firmware(result) => {
+                self.fw_downloading = false;
+                let usb = self.link.as_ref().is_some_and(|l| l.kind == LinkKind::Usb);
+                match result {
+                    Ok((version, data)) if usb => self.c.send_firmware(&version, Arc::new(data)),
+                    Ok((version, _)) => self.console_update_note(
+                        &version,
+                        "failed",
+                        "The console isn't connected over USB any more.",
+                    ),
+                    Err(e) => {
+                        log::warn!("{e}");
+                        let version = self
+                            .c
+                            .console_update
+                            .as_ref()
+                            .map(|cu| cu.version.clone())
+                            .unwrap_or_default();
+                        self.console_update_note(&version, "failed", &e.0);
                     }
                 }
             }
@@ -1170,6 +1348,7 @@ impl Engine {
                 self.c.reload_console_settings();
                 Ok(Value::Null)
             }
+            Command::UpdateConsole => self.update_console(true),
             Command::CheckConsoleUpdates => {
                 self.c.check_console_updates();
                 Ok(Value::Null)

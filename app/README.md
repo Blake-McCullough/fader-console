@@ -252,6 +252,14 @@ player's terminal sends `NOW` and `NOWART`.
   the console's USB port drops what doesn't fit in its buffer while it's busy. A Bluetooth link the
   console closes within 3 s, three times in a row, rests Bluetooth for a minute in automatic mode.
   The console's `INFO reset` (why it last started) is logged, so a crash or a power dip shows.
+- Console firmware: the app updates the console itself (firmware 0.4.7 and newer, over USB):
+  it downloads `fader-console-esp32s3.bin` from the newest release (checked against its
+  digest) and sends it with `FWBEGIN` / `FWDATA` / `FWEND` (docs/protocol.md), one 4 KB piece
+  at a time, nothing else meanwhile. It does so by itself when the console has "Install console
+  firmware updates automatically" on and the release is newer (once a run for each version), or
+  from the Console page's button. Over Bluetooth, or with older firmware, the button asks the
+  console to update itself over Wi-Fi (`UPDATE`). Flashing the `-full.bin` by hand wipes the
+  console's settings (it covers the settings area); an update from the app or over Wi-Fi doesn't.
 - Tauri only accepts letters, digits, `-` and `.` in its app identifier, so `tauri.conf.json`
   uses `io.github.blake-mccullough.fader-console`. The Linux desktop file and icon are meant to
   keep the Python app's name, `io.github.blake_mccullough.fader_console`, when packaging is done.

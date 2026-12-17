@@ -25,6 +25,7 @@
 #include "PcSettings.h"
 #include "Net.h"
 #include "OtaUpdate.h"
+#include "FwUpdate.h"
 #include "HomeAssistant.h"
 #include "VolumeMode.h"
 #include "SmartHomeMode.h"
@@ -250,7 +251,9 @@ void setup() {
 void loop() {
   PcLink::poll();
   String line;
-  while (PcLink::nextLine(line)) if (!PcSettings::handle(line)) volumeMode.onPcLine(line);
+  while (PcLink::nextLine(line))
+    if (!FwUpdate::handle(line) && !PcSettings::handle(line)) volumeMode.onPcLine(line);
+  FwUpdate::loop();
 
   Inputs::poll();
   Inputs::Event ev;
@@ -264,7 +267,8 @@ void loop() {
   volumeMode.loop();
   smartHomeMode.loop();
   Net::loop();
-  OtaUpdate::loop(started && view == View::Closed && volumeMode.idle() && smartHomeMode.idle());
+  if (!FwUpdate::busy())                       // not while the PC sends one
+    OtaUpdate::loop(started && view == View::Closed && volumeMode.idle() && smartHomeMode.idle());
 
   if (view != View::Closed && millis() - menuTouched > 30000) closeMenu();
   Leds::show();

@@ -199,7 +199,7 @@ test("old firmware: the knob setting says so and offers the update", async () =>
   expect(screen.getByText(/firmware \(0\.4\.2\) is too old for reversing the knob/)).toBeInTheDocument();
   await fireEvent.click(screen.getByRole("button", { name: "Update the console now" }));
   await settle();
-  expect(engine.sent("check_console_updates")).toHaveLength(1);
+  expect(engine.sent("update_console")).toHaveLength(1);
 });
 
 test("sliders wired the other way round, the console's Wi-Fi and its updates", async () => {
@@ -214,6 +214,10 @@ test("sliders wired the other way round, the console's Wi-Fi and its updates", a
   await fireEvent.click(within(reversed).getByLabelText("Fader 4"));
   await settle();
   expect(engine.sent("change_setting")).toContainEqual({ key: "faderReverse", value: 2 | 8 });
+  // a second tick before the console says it back keeps the first
+  await fireEvent.click(within(reversed).getByLabelText("Fader 1"));
+  await settle();
+  expect(engine.sent("change_setting")).toContainEqual({ key: "faderReverse", value: 1 | 2 | 8 });
   // and the knob
   const knob = screen.getByLabelText(/Reverse the knob/);
   expect(knob).not.toBeChecked();
@@ -238,10 +242,28 @@ test("sliders wired the other way round, the console's Wi-Fi and its updates", a
   expect(pass).toHaveValue("");
 
   // updates
-  expect(screen.getByText("Console updates: Up to date (0.4.1)")).toBeInTheDocument();
+  expect(screen.getByText("The console's own check: Up to date (0.4.1)")).toBeInTheDocument();
   await fireEvent.click(screen.getByRole("button", { name: "Check the console for updates" }));
   await settle();
-  expect(engine.sent("check_console_updates")).toHaveLength(1);
+  expect(engine.sent("update_console")).toHaveLength(1);
+  // a newer release: the button says so, and the update shows how far it got
+  await engine.publish((s) => (s.console_latest = "0.4.8"));
+  await fireEvent.click(screen.getByRole("button", { name: "Update the console to 0.4.8" }));
+  await engine.publish(
+    (s) => (s.console_update = { version: "0.4.8", stage: "sending", progress: 0.42, message: "" }),
+  );
+  expect(screen.getByText(/Sending the console firmware 0\.4\.8… 42%/)).toBeInTheDocument();
+  expect(screen.getByRole("progressbar", { name: "Console update" })).toHaveAttribute("aria-valuenow", "42");
+  await engine.publish(
+    (s) =>
+      (s.console_update = {
+        version: "0.4.8",
+        stage: "failed",
+        progress: 0,
+        message: "The update didn't go through: the console stopped answering.",
+      }),
+  );
+  expect(screen.getByText(/didn't go through/)).toBeInTheDocument();
 });
 
 test("the screens show the console's previews", async () => {

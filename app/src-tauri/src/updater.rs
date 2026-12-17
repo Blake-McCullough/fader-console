@@ -36,6 +36,11 @@ pub const INSTALL_ENV: &str = "FADER_CONSOLE_INSTALL_UPDATE";
 /// Opened when a release has no page address.
 pub const RELEASES_PAGE: &str = "https://github.com/Blake-McCullough/fader-console/releases/latest";
 pub const WINDOWS_ASSET: &str = "FaderConsole-Setup-x64.exe";
+/// The console's firmware in a release (the app slot only: what the console writes to its spare
+/// slot when the app sends it, see `docs/protocol.md`).
+pub const FIRMWARE_ASSET: &str = "fader-console-esp32s3.bin";
+/// The biggest firmware the console's app slot takes (4 MB).
+pub const FIRMWARE_MAX: usize = 4 << 20;
 pub const LINUX_ASSET: &str = "fader-console-x86_64";
 pub const CHECK_EVERY: Duration = Duration::from_secs(6 * 3600);
 pub const FIRST_CHECK_AFTER: Duration = Duration::from_secs(10);
@@ -172,6 +177,9 @@ pub struct UpdateInfo {
     /// Lower-case hex, from the asset's `digest` (`sha256:…`); empty if it has none.
     pub sha256: String,
     pub newer: bool,
+    /// The console's firmware in the release (empty: it has none).
+    pub firmware_url: String,
+    pub firmware_sha256: String,
 }
 
 fn text(v: &Value) -> String {
@@ -191,13 +199,22 @@ pub fn parse_release(data: &Value, current: &str, asset: Option<&str>) -> Update
         ..UpdateInfo::default()
     };
     let assets = data.get("assets").and_then(Value::as_array);
+    let sha = |a: &Value| {
+        let digest = a.get("digest").map(text).unwrap_or_default();
+        digest
+            .strip_prefix("sha256:")
+            .map(str::to_lowercase)
+            .unwrap_or_default()
+    };
     for a in assets.into_iter().flatten() {
-        if asset.is_some() && a.get("name").and_then(Value::as_str) == asset {
+        let name = a.get("name").and_then(Value::as_str);
+        if asset.is_some() && name == asset {
             info.download_url = a.get("browser_download_url").map(text).unwrap_or_default();
-            let digest = a.get("digest").map(text).unwrap_or_default();
-            if let Some(hex) = digest.strip_prefix("sha256:") {
-                info.sha256 = hex.to_lowercase();
-            }
+            info.sha256 = sha(a);
+        }
+        if name == Some(FIRMWARE_ASSET) {
+            info.firmware_url = a.get("browser_download_url").map(text).unwrap_or_default();
+            info.firmware_sha256 = sha(a);
         }
     }
     info.newer = is_newer(&info.version, current);
@@ -311,6 +328,53 @@ pub async fn download(
         return err(CHECKSUM_MISMATCH);
     }
     Ok(path)
+}
+
+/// The release's console firmware, checked against its published checksum.
+pub async fn download_firmware(
+    info: &UpdateInfo,
+    current: &str,
+    mut progress: impl FnMut(f64) + Send,
+) -> Result<Vec<u8>, UpdateError> {
+    if info.firmware_url.is_empty() {
+        return err("This release has no console firmware.");
+    }
+    let fail = |e: &dyn std::fmt::Display| UpdateError(format!("Firmware download failed: {e}"));
+    let http = client(current, None, DOWNLOAD_TIMEOUT).map_err(|e| fail(&e))?;
+    let mut response = http
+        .get(&info.firmware_url)
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| fail(&e))?;
+    let total = response.content_length().unwrap_or(0);
+    let mut data = Vec::with_capacity(total.min(FIRMWARE_MAX as u64) as usize);
+    while let Some(chunk) = response.chunk().await.map_err(|e| fail(&e))? {
+        data.extend_from_slice(&chunk);
+        if data.len() > FIRMWARE_MAX {
+            return Err(fail(&"bigger than the console's app slot"));
+        }
+        if total > 0 {
+            progress(data.len() as f64 / total as f64);
+        }
+    }
+    check_firmware(&data, &info.firmware_sha256)?;
+    Ok(data)
+}
+
+/// An app image for the ESP32-S3 (it starts with 0xE9) matching its checksum (if published).
+pub fn check_firmware(data: &[u8], sha256: &str) -> Result<(), UpdateError> {
+    if data.len() < 1024 || data[0] != 0xE9 {
+        return err("The firmware download isn't firmware.");
+    }
+    let hash: String = Sha256::digest(data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    if !sha256.is_empty() && hash != sha256 {
+        return err(CHECKSUM_MISMATCH);
+    }
+    Ok(())
 }
 
 /// Downloads to `path`; the SHA-256 of what came, in hex.
@@ -692,6 +756,15 @@ pub trait UpdateBackend: Send + Sync + 'static {
     fn install_when_found(&self) -> bool {
         false
     }
+    /// Downloads the console firmware in `info`; `progress` gets the fraction downloaded.
+    fn firmware(
+        &self,
+        info: UpdateInfo,
+        progress: Box<dyn Fn(f64) + Send + Sync>,
+    ) -> BoxFuture<'static, Result<Vec<u8>, UpdateError>> {
+        let _ = (info, progress);
+        Box::pin(async { err("Console firmware updates aren't available here.") })
+    }
 }
 
 /// The real thing: GitHub's releases.
@@ -756,6 +829,15 @@ impl UpdateBackend for GitHub {
 
     fn install_when_found(&self) -> bool {
         self.install_when_found
+    }
+
+    fn firmware(
+        &self,
+        info: UpdateInfo,
+        progress: Box<dyn Fn(f64) + Send + Sync>,
+    ) -> BoxFuture<'static, Result<Vec<u8>, UpdateError>> {
+        let current = self.current.clone();
+        Box::pin(async move { download_firmware(&info, &current, &progress).await })
     }
 }
 

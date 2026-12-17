@@ -111,6 +111,14 @@ export interface Connection {
   firmware: string | null;
 }
 
+/** A console firmware update from the app. */
+export interface ConsoleUpdate {
+  version: string;
+  stage: "downloading" | "sending" | "done" | "failed" | string;
+  progress: number;
+  message: string;
+}
+
 export interface UpdateState {
   available: boolean;
   version: string | null;
@@ -141,6 +149,9 @@ export interface Snapshot {
   areas: Area[];
   restarting: boolean;
   update: UpdateState;
+  console_update: ConsoleUpdate | null;
+  /** The newest release when it's newer than the console's firmware. */
+  console_latest: string | null;
   audio_backend: string;
   config: Config;
   platform: "windows" | "linux" | string;

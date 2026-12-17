@@ -133,6 +133,62 @@ fn parse_release_picks_this_systems_asset() {
     }
 }
 
+#[test]
+fn the_release_s_console_firmware_is_found() {
+    let data = serde_json::json!({
+        "tag_name": "v0.4.7",
+        "assets": [
+            {"name": FIRMWARE_ASSET, "browser_download_url": "http://x/fw", "digest": "sha256:EF01"},
+            {"name": "fader-console-esp32s3-full.bin", "browser_download_url": "http://x/full"}
+        ]
+    });
+    let info = parse_release(&data, "0.4.6", Some(LINUX_ASSET));
+    assert_eq!(
+        (info.firmware_url.as_str(), info.firmware_sha256.as_str()),
+        ("http://x/fw", "ef01")
+    );
+}
+
+#[tokio::test]
+async fn console_firmware_is_downloaded_and_checked() {
+    let server = Server::start(64 * 1024, Duration::ZERO);
+    let mut image = vec![0xE9u8];
+    image.extend((0..5000u32).map(|i| (i * 7) as u8));
+    let hash: String = Sha256::digest(&image)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    server.put("/fw", 200, &image);
+    server.put("/notfw", 200, &[0u8; 2000]);
+    let mut info = UpdateInfo {
+        version: "0.4.7".into(),
+        firmware_url: format!("{}/fw", server.base),
+        firmware_sha256: hash,
+        ..UpdateInfo::default()
+    };
+    let mut last = 0.0;
+    let got = download_firmware(&info, "0.4.6", |f| last = f)
+        .await
+        .unwrap();
+    assert_eq!(got, image);
+    assert_eq!(last, 1.0);
+    // the wrong checksum, or not an image
+    info.firmware_sha256 = "00".repeat(32);
+    assert_eq!(
+        download_firmware(&info, "0.4.6", |_| {})
+            .await
+            .unwrap_err()
+            .0,
+        CHECKSUM_MISMATCH
+    );
+    info.firmware_sha256.clear();
+    info.firmware_url = format!("{}/notfw", server.base);
+    assert!(download_firmware(&info, "0.4.6", |_| {}).await.is_err());
+    // no firmware in the release
+    info.firmware_url.clear();
+    assert!(download_firmware(&info, "0.4.6", |_| {}).await.is_err());
+}
+
 #[tokio::test]
 async fn check_no_release_yet() {
     let server = Server::start(64 * 1024, Duration::ZERO);
@@ -217,6 +273,7 @@ async fn bad_checksum_is_rejected() {
         download_url: format!("{}/bin", server.base),
         sha256: "00".repeat(32),
         newer: true,
+        ..UpdateInfo::default()
     };
     let e = download(&info, &cache, "0.1.0", |_| {}).await.unwrap_err();
     assert_eq!(e.0, CHECKSUM_MISMATCH);

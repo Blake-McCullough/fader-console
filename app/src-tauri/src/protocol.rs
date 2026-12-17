@@ -168,6 +168,49 @@ pub fn update() -> String {
     "UPDATE".into()
 }
 
+// ---------------------------------------------------------------- firmware from the PC
+
+/// The most firmware one `FWDATA` line carries (one flash sector).
+pub const FW_CHUNK: usize = 4096;
+
+/// CRC-32 as zip computes it (the console checks each piece with the same).
+pub fn crc32(data: &[u8]) -> u32 {
+    let mut c = 0xFFFF_FFFFu32;
+    for &b in data {
+        c ^= b as u32;
+        for _ in 0..8 {
+            c = (c >> 1) ^ (0xEDB8_8320 & (c & 1).wrapping_neg());
+        }
+    }
+    !c
+}
+
+/// Start a firmware update of `size` bytes (the console answers `FW READY`).
+pub fn fw_begin(size: usize, version: &str) -> String {
+    let version = clean(version).replace(' ', "");
+    format!("FWBEGIN {size} {version}").trim_end().to_string()
+}
+
+/// One piece of the firmware at `offset` (the console answers `FW ACK <bytes so far>`, or
+/// `FW NAK <bytes so far>` to have it again).
+pub fn fw_data(offset: usize, piece: &[u8]) -> String {
+    format!(
+        "FWDATA {offset} {} {:08x} {}",
+        piece.len(),
+        crc32(piece),
+        b64(piece)
+    )
+}
+
+/// All sent: install it and restart (`FW DONE`, then `RESTART`).
+pub fn fw_end() -> String {
+    "FWEND".into()
+}
+
+pub fn fw_abort() -> String {
+    "FWABORT".into()
+}
+
 pub fn get_settings() -> String {
     "GETSET".into()
 }
@@ -323,6 +366,19 @@ mod tests {
         assert_eq!(now_art(32, Some(&px)), "NOWART"); // the wrong size: nothing
         assert_eq!(now_art(16, None), "NOWART");
         assert_eq!(update(), "UPDATE");
+    }
+
+    #[test]
+    fn firmware_lines() {
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926); // the standard check value
+        assert_eq!(crc32(b""), 0);
+        assert_eq!(fw_begin(1_234_567, "0.4.7"), "FWBEGIN 1234567 0.4.7");
+        assert_eq!(fw_begin(10, ""), "FWBEGIN 10");
+        assert_eq!(
+            fw_data(4096, b"abc"),
+            format!("FWDATA 4096 3 352441c2 {}", b64(b"abc"))
+        );
+        assert_eq!(fw_end(), "FWEND");
     }
 
     #[test]

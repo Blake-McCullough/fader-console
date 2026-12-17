@@ -51,6 +51,7 @@ export const api = {
     invoke("change_setting", { key, value }),
   reloadConsoleSettings: () => invoke("reload_console_settings"),
   checkConsoleUpdates: () => invoke("check_console_updates"),
+  updateConsole: () => invoke("update_console"),
   lastOverlay: () => invoke<Overlay | null>("last_overlay"),
   setPreview: (on: boolean) => invoke("set_preview", { on }),
   wantIcons: (keys: string[]) => invoke("want_icons", { keys }),

@@ -1619,6 +1619,79 @@ async fn the_console_can_be_asked_to_update() {
 
 // ---------------------------------------------------------------- updates
 
+#[tokio::test(start_paused = true)]
+async fn an_older_console_is_updated_from_the_app_over_usb() {
+    let image: Vec<u8> = (0..6000u32).map(|i| i as u8).collect();
+    let fake = Arc::new(FakeUpdates {
+        answer: Mutex::new(Some(release("0.4.8", "https://example.invalid/r"))),
+        firmware: Mutex::new(Some(image.clone())),
+        ..FakeUpdates::default()
+    });
+    let mut h = start_updates(&fake, |_, w| w.usb = Some("COM5".into()));
+    let mut con = h.link().await;
+    con.say("HELLO FaderConsole 0.4.7 4");
+    con.say("SET autoUpdate 1");
+    con.say("SETEND");
+    h.call(Command::CheckUpdates).await.unwrap();
+    settle().await;
+    let state = h.engine.state().await.unwrap();
+    assert_eq!(state["console_latest"], json!("0.4.8"));
+    let lines = con.drain();
+    assert!(
+        lines.contains(&"FWBEGIN 6000 0.4.8".to_string()),
+        "{lines:?}"
+    );
+    con.say("FW READY");
+    settle().await;
+    assert_eq!(con.drain(), [protocol::fw_data(0, &image[..4096])]);
+    con.say("FW ACK 4096");
+    settle().await;
+    assert_eq!(con.drain(), [protocol::fw_data(4096, &image[4096..])]);
+    let state = h.engine.state().await.unwrap();
+    assert_eq!(state["console_update"]["stage"], json!("sending"));
+    con.say("FW ACK 6000");
+    settle().await;
+    assert_eq!(con.drain(), ["FWEND"]);
+    con.say("FW DONE");
+    con.say("RESTART");
+    settle().await;
+    let state = h.engine.state().await.unwrap();
+    assert_eq!(state["console_update"]["stage"], json!("done"));
+    assert!(con.closed(), "dropped to find the restarted console again");
+    // a console that comes back older (the update didn't take) isn't updated again by itself
+    let mut con = h.link().await;
+    con.say("HELLO FaderConsole 0.4.7 4");
+    con.say("SET autoUpdate 1");
+    con.say("SETEND");
+    settle().await;
+    assert!(!con.drain().iter().any(|l| l.starts_with("FWBEGIN")));
+}
+
+#[tokio::test(start_paused = true)]
+async fn older_firmware_or_automatic_updates_off_leave_it_to_the_console() {
+    let fake = Arc::new(FakeUpdates {
+        answer: Mutex::new(Some(release("0.4.8", "https://example.invalid/r"))),
+        firmware: Mutex::new(Some(vec![0xE9; 5000])),
+        ..FakeUpdates::default()
+    });
+    let mut h = start_updates(&fake, |_, w| w.usb = Some("COM5".into()));
+    let mut con = h.link().await;
+    // automatic updates off on the console: nothing by itself
+    con.say("HELLO FaderConsole 0.4.7 4");
+    con.say("SET autoUpdate 0");
+    con.say("SETEND");
+    h.call(Command::CheckUpdates).await.unwrap();
+    settle().await;
+    assert!(!con.drain().iter().any(|l| l.starts_with("FWBEGIN")));
+    // firmware from before updates from the app: the button asks the console to update itself
+    con.say("HELLO FaderConsole 0.4.6 4");
+    settle().await;
+    con.drain();
+    h.call(Command::UpdateConsole).await.unwrap();
+    settle().await;
+    assert_eq!(con.drain(), ["UPDATE"]);
+}
+
 /// What the fake updater's install does next.
 enum Step {
     Progress(f64),
@@ -1633,6 +1706,8 @@ struct FakeUpdates {
     opened: Mutex<Vec<String>>,
     steps: Mutex<Option<mpsc::UnboundedReceiver<Step>>>,
     install_when_found: bool,
+    /// The console firmware a release has.
+    firmware: Mutex<Option<Vec<u8>>>,
 }
 
 impl UpdateBackend for FakeUpdates {
@@ -1672,6 +1747,18 @@ impl UpdateBackend for FakeUpdates {
     fn install_when_found(&self) -> bool {
         self.install_when_found
     }
+
+    fn firmware(
+        &self,
+        _info: UpdateInfo,
+        progress: Box<dyn Fn(f64) + Send + Sync>,
+    ) -> BoxFuture<'static, Result<Vec<u8>, UpdateError>> {
+        let data = self.firmware.lock().unwrap().clone();
+        Box::pin(async move {
+            progress(1.0);
+            data.ok_or_else(|| UpdateError("no firmware".into()))
+        })
+    }
 }
 
 fn release(version: &str, page: &str) -> UpdateInfo {
@@ -1681,6 +1768,8 @@ fn release(version: &str, page: &str) -> UpdateInfo {
         download_url: "https://example.invalid/x".into(),
         sha256: String::new(),
         newer: true,
+        firmware_url: "https://example.invalid/fw".into(),
+        firmware_sha256: String::new(),
     }
 }
 
