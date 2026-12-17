@@ -124,8 +124,11 @@ export function fakeSnapshot(): Snapshot {
       haUrl: "http://ha:8123",
       haToken: "1",
       hiddenAreas: "garage",
+      faderReverse: "2",
+      wifiSsid: "Home",
+      wifiPass: "1",
     },
-    console_info: { ha: "online", wifi: "Home", ip: "10.0.0.5" },
+    console_info: { ha: "online", wifi: "Home", ip: "10.0.0.5", update: "Up to date (0.4.1)" },
     settings_loaded: true,
     areas: [
       { id: "kitchen", hidden: false, name: "Kitchen" },

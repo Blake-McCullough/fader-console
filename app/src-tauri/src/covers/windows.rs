@@ -15,13 +15,12 @@ use windows::Foundation::TypedEventHandler;
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession as MediaSession,
     GlobalSystemMediaTransportControlsSessionManager as Manager,
+    GlobalSystemMediaTransportControlsSessionMediaProperties as MediaProps,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
 };
 use windows::Storage::Streams::{DataReader, IRandomAccessStreamReference};
 
-use super::{
-    aumid_keys, covers_by_key, Cover, CoverCache, Playback, PlayerCover, Publisher, MAX_BYTES,
-};
+use super::{aumid_keys, Cover, CoverCache, Playback, PlayerCover, Publisher, MAX_BYTES};
 
 /// News that comes in a burst (a new track changes several things) is handled once.
 const SETTLE: Duration = Duration::from_millis(250);
@@ -53,7 +52,7 @@ pub fn run(mut publisher: Publisher) {
     let mut w = Watcher::default();
     loop {
         w.rescan(&manager, &wake);
-        if !publisher.publish(&covers_by_key(&w.players)) {
+        if !publisher.publish_players(&w.players) {
             break;
         }
         // wait for news, checking now and then that the app still wants covers
@@ -116,6 +115,12 @@ impl Watcher {
             }
         };
         let mut packages: Option<Vec<(String, String)>> = None;
+        // the session the system shows as current (its media flyout) counts first
+        let current = manager
+            .GetCurrentSession()
+            .and_then(|s| s.SourceAppUserModelId())
+            .map(|s| s.to_string())
+            .ok();
         for i in 0..sessions.Size().unwrap_or(0) {
             let Ok(session) = sessions.GetAt(i) else {
                 continue;
@@ -160,23 +165,38 @@ impl Watcher {
                 Some(Status::Paused) => Playback::Paused,
                 _ => Playback::Other,
             };
-            let cover = if playback == Playback::Other {
+            let props = if playback == Playback::Other {
                 None
             } else {
-                self.cover(&session)
+                session
+                    .TryGetMediaPropertiesAsync()
+                    .and_then(|op| op.join())
+                    .ok()
             };
+            let text = |get: fn(&MediaProps) -> windows::core::Result<windows::core::HSTRING>| {
+                props
+                    .as_ref()
+                    .and_then(|p| get(p).ok())
+                    .map(|s| s.to_string())
+                    .unwrap_or_default()
+            };
+            let title = text(MediaProps::Title);
+            let artist = text(MediaProps::Artist);
+            let cover = props.as_ref().and_then(|p| self.cover(p));
             log::debug!("song covers: session {aumid} is {keys:?}, {playback:?}");
             self.players.push(PlayerCover {
                 keys,
                 playback,
                 cover,
+                title,
+                artist,
+                current: current.as_deref() == Some(aumid.as_str()),
             });
         }
     }
 
-    /// The session's cover now.
-    fn cover(&mut self, session: &MediaSession) -> Option<Cover> {
-        let props = session.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
+    /// The cover in a session's media properties.
+    fn cover(&mut self, props: &MediaProps) -> Option<Cover> {
         let thumb = props.Thumbnail().ok()?;
         let bytes = read_thumbnail(&thumb)?;
         let hash: String = Sha1::digest(&bytes)

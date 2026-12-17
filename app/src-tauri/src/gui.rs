@@ -529,6 +529,7 @@ pub fn run(
             forget_apps,
             change_setting,
             reload_console_settings,
+            check_console_updates,
             set_preview,
             want_icons,
             reconnect,
@@ -813,6 +814,11 @@ async fn change_setting(engine: State<'_, EngineHandle>, key: String, value: Val
 #[tauri::command]
 async fn reload_console_settings(engine: State<'_, EngineHandle>) -> Answer {
     engine.call(Command::ReloadConsoleSettings).await
+}
+
+#[tauri::command]
+async fn check_console_updates(engine: State<'_, EngineHandle>) -> Answer {
+    engine.call(Command::CheckConsoleUpdates).await
 }
 
 #[tauri::command]

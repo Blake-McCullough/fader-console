@@ -9,9 +9,17 @@
 //! and is told when one is found ([`Controller::icon_loaded`]). Song covers are found elsewhere
 //! too and handed in with [`Controller::set_covers`].
 //!
-//! ## Song covers (`ART`)
+//! ## What's playing (`NOW`, `NOWART`)
 //!
-//! A fader shows a cover in place of its icon when `show_covers` is on and one of the apps it
+//! With `show_covers` on, the console's main screen shows the song, the artist and the cover of
+//! what's playing ([`covers::now_playing`]): the cover at the size the main screen takes
+//! ([`covers::MAIN_SMALL`] for 240x320, [`covers::MAIN_LARGE`] for 320x480, 64 over Bluetooth).
+//! Each is sent when it changes, and again to a console that (re)starts.
+//!
+//! ## Song covers on the faders (`ART`, off)
+//!
+//! The fader screens show icons, not covers: `fader_covers` is false (the tests turn it on).
+//! With it on, a fader shows a cover in place of its icon when `show_covers` is on and one of the apps it
 //! shows has one: the app whose icon it shows (`icon_key`) first, then the other apps it
 //! controls in their order (so a joined fader shows the cover of any member that has one, a
 //! collection the cover of the app it controls now). The master volume never has one.
@@ -262,6 +270,14 @@ pub struct Controller {
     pub sent: Vec<Sent>,
     page_text: Option<String>,
     master_sent: Option<MasterSent>,
+    /// What's playing (None: nothing), for the main screen.
+    pub now_playing: Option<covers::NowPlaying>,
+    /// The `NOW` line the console has (None: none sent to it yet).
+    now_sent: Option<String>,
+    /// The cover (id@size) the main screen has: None = nothing sent yet, Some(None) = none.
+    now_art_sent: Option<Option<String>>,
+    /// Covers on the fader screens too (`ART`). Off: they show icons.
+    pub fader_covers: bool,
     pub mode: String,
     pub console_version: Option<String>,
     icon_jobs: HashSet<String>,
@@ -312,6 +328,10 @@ impl Controller {
             sent: vec![Sent::default(); N],
             page_text: None,
             master_sent: None,
+            now_playing: None,
+            now_sent: None,
+            now_art_sent: None,
+            fader_covers: false,
             mode: "pc".into(),
             console_version: None,
             icon_jobs: HashSet::new(),
@@ -357,6 +377,8 @@ impl Controller {
         self.sent = vec![Sent::default(); N];
         self.page_text = None;
         self.master_sent = None;
+        self.now_sent = None;
+        self.now_art_sent = None;
         self.console_version = None;
         self.console_settings = IndexMap::new();
         self.console_info = IndexMap::new();
@@ -600,6 +622,7 @@ impl Controller {
             self.send(&text);
         }
         self.send_master();
+        self.send_now_playing();
 
         let now = (self.clock)();
         for (i, r) in page.faders.iter().enumerate() {
@@ -688,9 +711,61 @@ impl Controller {
         self.sync();
     }
 
+    /// What's playing has changed (None: nothing is).
+    pub fn set_now_playing(&mut self, now: Option<covers::NowPlaying>) {
+        self.now_playing = now;
+        self.sync();
+    }
+
+    /// The size of the main screen's cover: 64 over Bluetooth (pictures are slow there), else
+    /// what fits the console's main screen.
+    fn now_art_size(&self) -> usize {
+        if self.art_gap > 0.0 {
+            return crate::icons::SIZE;
+        }
+        match self.console_info.get("main").map(String::as_str) {
+            Some("320x480") => covers::MAIN_LARGE,
+            _ => covers::MAIN_SMALL,
+        }
+    }
+
+    /// Keep the main screen's song, artist and cover up to date (see the module's notes).
+    fn send_now_playing(&mut self) {
+        let playing = if self.config.show_covers {
+            self.now_playing.clone()
+        } else {
+            None
+        };
+        let line = protocol::now(
+            playing
+                .as_ref()
+                .map(|n| (n.title.as_str(), n.artist.as_str())),
+        );
+        if self.now_sent.as_deref() != Some(line.as_str()) {
+            // a console that was never told anything has nothing to clear
+            if self.now_sent.is_some() || line != protocol::now(None) {
+                self.send(&line);
+            }
+            self.now_sent = Some(line);
+        }
+        let size = self.now_art_size();
+        let cover = playing.and_then(|n| n.cover);
+        let want = cover.as_ref().map(|c| format!("{}@{size}", c.id));
+        if self.now_art_sent.as_ref() != Some(&want) {
+            match &cover {
+                Some(c) => self.send(&protocol::now_art(size, Some(c.at_size(size)))),
+                None if matches!(self.now_art_sent, Some(Some(_))) => {
+                    self.send(&protocol::now_art(size, None))
+                }
+                None => {}
+            }
+            self.now_art_sent = Some(want);
+        }
+    }
+
     /// The cover a fader shows, and whose it is; see the module's notes.
     pub fn art_for<'a>(&'a self, r: &'a Resolved) -> Option<(&'a str, &'a Cover)> {
-        if !self.config.show_covers || r.slot_type == "master" {
+        if !self.fader_covers || !self.config.show_covers || r.slot_type == "master" {
             return None;
         }
         r.icon_key
@@ -831,20 +906,30 @@ impl Controller {
             "HELLO" if args.first().is_some_and(|a| a == "FaderConsole") => {
                 self.console_version = Some(args.get(1).cloned().unwrap_or_else(|| "?".into()));
                 self.master_sent = None; // a console that (re)started has no dial yet
+                self.now_sent = None; // nor what's playing
+                self.now_art_sent = None;
                 self.status_changed = true;
                 self.send(&protocol::get_settings()); // older firmware ignores these
                 self.send(&protocol::get_areas());
                 if self.preview_wanted {
                     self.set_preview(true);
                 }
+                self.send_now_playing();
             }
             "SET" if !args.is_empty() => {
                 self.console_settings
                     .insert(args[0].clone(), args[1..].join(" "));
             }
             "INFO" if !args.is_empty() => {
-                self.console_info
+                let old = self
+                    .console_info
                     .insert(args[0].clone(), args[1..].join(" "));
+                // the main screen's size decides the size of its cover
+                if args[0] == "main"
+                    && old.as_deref() != self.console_info.get("main").map(|v| v.as_str())
+                {
+                    self.send_now_playing();
+                }
             }
             "SETEND" => self.settings_loaded = true,
             "RESTART" => {
@@ -918,20 +1003,32 @@ impl Controller {
     /// Change a console setting: shown at once, then sent. The Home Assistant token itself is
     /// never kept: it shows as `1` (set) or `0` (cleared with `-`).
     pub fn change_setting(&mut self, key: &str, value: SettingValue) {
+        // secrets are never shown: only whether one is set (as the console answers)
+        let secret = key == "haToken" || key == "wifiPass";
         let blank = matches!(&value, SettingValue::Text(t) if t.is_empty() || t == "-");
-        let shown = if key == "haToken" && !blank {
+        let shown = if secret && !blank {
             "1".to_string()
         } else {
             value.as_text()
         };
         let cleared = matches!(&value, SettingValue::Text(t) if t == "-");
-        let stored = if key == "haToken" && cleared {
+        let stored = if secret && cleared {
             "0".to_string()
         } else {
             shown
         };
         self.console_settings.insert(key.to_string(), stored);
         self.send(&protocol::set_setting(key, &value));
+    }
+
+    /// Ask the console to check for new firmware now (and install it); it answers `INFO update`.
+    pub fn check_console_updates(&mut self) {
+        if self.send.is_none() {
+            return;
+        }
+        self.console_info
+            .insert("update".into(), "Checking for updates...".into());
+        self.send(&protocol::update());
     }
 
     pub fn reload_console_settings(&mut self) {
@@ -1798,6 +1895,13 @@ mod tests {
 
     // ------------------------------------------------ song covers (new: no Python counterpart)
 
+    /// Covers on the fader screens are off in the app; these tests turn them on.
+    fn make_covers() -> T {
+        let mut t = make();
+        t.c.fader_covers = true;
+        t
+    }
+
     fn cover(rgb: [u8; 3]) -> Cover {
         Cover::from_image(&image::RgbaImage::from_pixel(
             80,
@@ -1836,7 +1940,7 @@ mod tests {
 
     #[test]
     fn art_is_sent_after_its_ch_and_not_again_when_nothing_changed() {
-        let T { mut c, sent, .. } = make();
+        let T { mut c, sent, .. } = make_covers();
         let a = cover([30, 215, 96]);
         c.covers.insert("spotify.exe".into(), a.clone());
         c.refresh();
@@ -1856,7 +1960,7 @@ mod tests {
 
     #[test]
     fn art_follows_cover_changes_and_is_cleared_when_the_app_has_none() {
-        let T { mut c, sent, .. } = make();
+        let T { mut c, sent, .. } = make_covers();
         c.refresh();
         assert!(sent.kind("ART").is_empty());
         let (a, b) = (cover([255, 0, 0]), cover([0, 0, 255]));
@@ -1875,7 +1979,7 @@ mod tests {
 
     #[test]
     fn art_is_sent_again_after_a_ch_that_changes_the_name_or_icon() {
-        let T { mut c, sent, .. } = make();
+        let T { mut c, sent, .. } = make_covers();
         let a = cover([30, 215, 96]);
         c.covers.insert("spotify.exe".into(), a.clone());
         c.refresh();
@@ -1910,6 +2014,7 @@ mod tests {
             )];
             cfg.extra_pages = false;
         });
+        c.fader_covers = true;
         let a = cover([30, 215, 96]);
         c.covers.insert("spotify.exe".into(), a.clone());
         c.refresh();
@@ -1933,7 +2038,7 @@ mod tests {
     fn art_waits_its_turn_over_bluetooth_and_the_latest_cover_goes() {
         let T {
             mut c, sent, clock, ..
-        } = make();
+        } = make_covers();
         c.set_art_gap(1.0);
         c.refresh();
         let t0 = clock.now();
@@ -1994,7 +2099,7 @@ mod tests {
     fn the_wait_is_checked_on_the_clock() {
         let T {
             mut c, sent, clock, ..
-        } = make();
+        } = make_covers();
         c.set_art_gap(1.0);
         c.refresh();
         c.set_covers(vec![
@@ -2015,6 +2120,7 @@ mod tests {
     #[test]
     fn show_covers_off_sends_nothing_and_clears_what_was_sent() {
         let T { mut c, sent, .. } = make_with(&APPS, |cfg| cfg.show_covers = false);
+        c.fader_covers = true;
         c.covers.insert("spotify.exe".into(), cover([30, 215, 96]));
         c.refresh();
         assert!(sent.kind("ART").is_empty());
@@ -2037,7 +2143,7 @@ mod tests {
 
     #[test]
     fn a_page_change_sends_the_new_pages_art() {
-        let T { mut c, sent, .. } = make();
+        let T { mut c, sent, .. } = make_covers();
         let (s, g) = (cover([30, 215, 96]), cover([200, 0, 0]));
         c.covers.insert("spotify.exe".into(), s.clone());
         c.covers.insert("game.exe".into(), g.clone());
@@ -2073,6 +2179,7 @@ mod tests {
             .unwrap();
             cfg.extra_pages = false;
         });
+        c.fader_covers = true;
         let (web, game) = (cover([1, 100, 200]), cover([200, 100, 1]));
         // the master never; a joined fader: any member's (here the second's)
         c.covers.insert(MASTER.into(), cover([5, 5, 5]));

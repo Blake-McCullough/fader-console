@@ -49,6 +49,7 @@ export const api = {
   changeSetting: (key: string, value: string | number | boolean) =>
     invoke("change_setting", { key, value }),
   reloadConsoleSettings: () => invoke("reload_console_settings"),
+  checkConsoleUpdates: () => invoke("check_console_updates"),
   setPreview: (on: boolean) => invoke("set_preview", { on }),
   wantIcons: (keys: string[]) => invoke("want_icons", { keys }),
   reconnect: () => invoke("reconnect"),

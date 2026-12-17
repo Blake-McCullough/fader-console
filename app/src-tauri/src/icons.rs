@@ -60,10 +60,15 @@ pub fn rgb_to_rgb565(rgb: &[u8]) -> Option<Vec<u8>> {
 
 /// Fit `img` into 64x64 on black (the console's background): RGB565 little-endian.
 pub fn to_rgb565(img: &RgbaImage) -> Vec<u8> {
-    let thumb = pil::thumbnail(img, SIZE as u32);
-    let mut canvas = RgbaImage::from_pixel(SIZE as u32, SIZE as u32, image::Rgba([0, 0, 0, 255]));
-    let x = (SIZE as u32 - thumb.width()) / 2;
-    let y = (SIZE as u32 - thumb.height()) / 2;
+    to_rgb565_sized(img, SIZE as u32)
+}
+
+/// As [`to_rgb565`], at `size` x `size` (song covers for the main screen are bigger).
+pub fn to_rgb565_sized(img: &RgbaImage, size: u32) -> Vec<u8> {
+    let thumb = pil::thumbnail(img, size);
+    let mut canvas = RgbaImage::from_pixel(size, size, image::Rgba([0, 0, 0, 255]));
+    let x = (size - thumb.width()) / 2;
+    let y = (size - thumb.height()) / 2;
     pil::alpha_composite(&mut canvas, &thumb, x, y);
     canvas
         .pixels()

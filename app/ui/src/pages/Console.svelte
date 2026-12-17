@@ -111,6 +111,39 @@
     }
   }
 
+  // ------------------------------------------------------------ sliders wired the other way round
+  // A bitmask: fader 1 is bit 0. Older firmware doesn't have the setting.
+  const reverse = $derived(Number(cs.faderReverse ?? 0));
+  function setReverse(n: number, on: boolean) {
+    const mask = on ? reverse | (1 << n) : reverse & ~(1 << n);
+    api.changeSetting("faderReverse", mask);
+  }
+
+  // ------------------------------------------------------------ the console's Wi-Fi
+  let ssid = $state("");
+  let ssidEdited = $state(false);
+  let ssidFocused = $state(false);
+  let wifiPass = $state("");
+  let joining = $state(false);
+  $effect(() => {
+    const saved = cs.wifiSsid ?? "";
+    if (!ssidFocused && !ssidEdited) ssid = saved;
+  });
+  const canSetWifi = $derived("wifiSsid" in cs);
+
+  async function joinWifi() {
+    joining = true;
+    try {
+      if (wifiPass) await api.changeSetting("wifiPass", wifiPass);
+      // sent even when it's the same: the console joins again
+      await api.changeSetting("wifiSsid", ssid.trim());
+      wifiPass = "";
+      ssidEdited = false;
+    } finally {
+      setTimeout(() => (joining = false), 1500);
+    }
+  }
+
   // ------------------------------------------------------------ smart home
   let url = $state("");
   let urlEdited = $state(false);
@@ -189,6 +222,7 @@
     <div class="state" aria-live="polite">
       <p>{snap.status}</p>
       {#if snap.console_version}<p>Console firmware {snap.console_version}</p>{/if}
+      {#if info.update}<p>Console updates: {info.update}</p>{/if}
       {#if snap.attached && snap.mode === "home"}
         <p>The console is in smart home mode: switch it to PC volume in its menu.</p>
       {/if}
@@ -219,6 +253,13 @@
     <div class="buttons">
       <button type="button" class="raised" onclick={() => api.reconnect()}>Reconnect</button>
       <button type="button" class="raised" onclick={() => api.forgetBle()}>Forget Bluetooth console</button>
+      <button
+        type="button"
+        class="raised"
+        disabled={!snap.attached || !snap.settings_loaded}
+        title="The console looks for new firmware online (over its Wi-Fi) and installs it"
+        onclick={() => api.checkConsoleUpdates()}>Check the console for updates</button
+      >
     </div>
     <p class="hint">
       Over Bluetooth the console only talks to the first PC that connects. To move it to another PC, use “Pair new PC”
@@ -260,6 +301,26 @@
             {c.text}
           </label>
         {/each}
+
+        {#if "faderReverse" in cs}
+          <span id="rev-title">Sliders wired the other way round</span>
+          <div class="reverse" role="group" aria-labelledby="rev-title">
+            {#each [0, 1, 2, 3] as n (n)}
+              <label class="opt">
+                <input
+                  type="checkbox"
+                  checked={(reverse & (1 << n)) !== 0}
+                  onchange={(e) => setReverse(n, (e.currentTarget as HTMLInputElement).checked)}
+                />
+                Fader {n + 1}
+              </label>
+            {/each}
+          </div>
+          <p class="hint wide">
+            Tick a fader whose slider reads 100% at the bottom. The motors sort out their own direction when the console
+            calibrates.
+          </p>
+        {/if}
 
         <label for="cs-leds">RGB LEDs on the strip</label>
         <input
@@ -315,12 +376,60 @@
     {/if}
   </section>
 
+  <section class="card" aria-labelledby="wifi-title">
+    <h2 id="wifi-title">Console Wi-Fi</h2>
+    {#if note}
+      <p class="hint" role="status">{note}</p>
+    {:else}
+      <p class="small status" aria-live="polite">Now: {wifiText}</p>
+      {#if canSetWifi}
+        <div class="form">
+          <label for="wifi-ssid">Network name</label>
+          <input
+            id="wifi-ssid"
+            class="field"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="your Wi-Fi's name"
+            bind:value={ssid}
+            onfocus={() => (ssidFocused = true)}
+            onblur={() => (ssidFocused = false)}
+            oninput={() => (ssidEdited = true)}
+          />
+          <label for="wifi-pass">Password</label>
+          <input
+            id="wifi-pass"
+            class="field"
+            type="password"
+            autocomplete="off"
+            placeholder={cs.wifiPass === "1" ? "(saved: leave blank to keep it)" : "the Wi-Fi password"}
+            bind:value={wifiPass}
+          />
+        </div>
+        <div class="buttons">
+          <button type="button" class="raised primary" disabled={!ssid.trim() || joining} onclick={joinWifi}
+            >{joining ? "Joining…" : "Join this network"}</button
+          >
+        </div>
+        <p class="hint">
+          The console needs Wi-Fi for smart home mode and to update itself. 2.4 GHz networks only. If it can't join, it
+          opens its own “Fader Console Setup” network after 30 seconds: join that from a phone and go to 192.168.4.1.
+        </p>
+      {:else}
+        <p class="hint">
+          Update the console's firmware to set its Wi-Fi from here. Until then: join the “Fader Console Setup” network
+          from a phone and go to 192.168.4.1.
+        </p>
+      {/if}
+    {/if}
+  </section>
+
   <section class="card" aria-labelledby="home-title">
     <h2 id="home-title">Smart home</h2>
     {#if note}
       <p class="hint" role="status">{note}</p>
     {:else}
-      <p class="small status">Home Assistant: {haText} · Console Wi-Fi: {wifiText}</p>
+      <p class="small status">Home Assistant: {haText}</p>
       <div class="form">
         <label for="ha-url">Home Assistant address</label>
         <input
@@ -426,7 +535,7 @@
         checked={cfg.show_covers}
         onchange={(e) => api.setConfig("show_covers", (e.currentTarget as HTMLInputElement).checked)}
       />
-      Show song covers on the console
+      Show what's playing (song, artist and cover) on the console's main screen
     </label>
   </section>
 </div>
@@ -528,6 +637,20 @@
 
   .num {
     width: 110px;
+  }
+
+  .reverse {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 18px;
+  }
+
+  .form > span {
+    font-size: 14px;
+  }
+
+  .form .hint {
+    margin: -4px 0 0;
   }
 
   .status {

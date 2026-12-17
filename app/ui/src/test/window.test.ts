@@ -151,7 +151,7 @@ test("console settings and smart home fill from the engine and send SET", async 
   expect(screen.getByLabelText("RGB LEDs on the strip")).toHaveValue(8);
   expect(screen.getByLabelText("Main screen")).toHaveValue("0");
   expect(screen.getByLabelText("Home Assistant address")).toHaveValue("http://ha:8123");
-  expect(screen.getByText(/Console Wi-Fi: Home \(10\.0\.0\.5\)/)).toBeInTheDocument();
+  expect(screen.getByText(/Now: Home \(10\.0\.0\.5\)/)).toBeInTheDocument();
   expect(screen.getByText(/Home Assistant: connected/)).toBeInTheDocument();
   expect(screen.getByLabelText("Long-lived access token")).toHaveAttribute(
     "placeholder",
@@ -185,6 +185,42 @@ test("console settings and smart home fill from the engine and send SET", async 
   expect(sent).toContainEqual({ key: "haToken", value: "abc" });
   expect(sent.some((c) => c.key === "haUrl")).toBe(false);
   expect(token).toHaveValue("");
+});
+
+test("sliders wired the other way round, the console's Wi-Fi and its updates", async () => {
+  const engine = pretendEngine();
+  render(App);
+  await settle();
+  await openPage("Console");
+  // fader 2 is reversed (bit 1)
+  const reversed = screen.getByRole("group", { name: "Sliders wired the other way round" });
+  expect(within(reversed).getByLabelText("Fader 2")).toBeChecked();
+  expect(within(reversed).getByLabelText("Fader 1")).not.toBeChecked();
+  await fireEvent.click(within(reversed).getByLabelText("Fader 4"));
+  await settle();
+  expect(engine.sent("change_setting")).toContainEqual({ key: "faderReverse", value: 2 | 8 });
+
+  // Wi-Fi: the password only when one is typed, then the name (which makes it join)
+  const name = screen.getByLabelText("Network name");
+  expect(name).toHaveValue("Home");
+  const pass = screen.getByLabelText("Password");
+  expect(pass).toHaveAttribute("placeholder", "(saved: leave blank to keep it)");
+  await fireEvent.input(name, { target: { value: "Upstairs" } });
+  await fireEvent.input(pass, { target: { value: "hunter 2" } });
+  await fireEvent.click(screen.getByRole("button", { name: "Join this network" }));
+  await settle();
+  const wifi = engine.sent("change_setting").filter((c) => String(c.key).startsWith("wifi"));
+  expect(wifi).toEqual([
+    { key: "wifiPass", value: "hunter 2" },
+    { key: "wifiSsid", value: "Upstairs" },
+  ]);
+  expect(pass).toHaveValue("");
+
+  // updates
+  expect(screen.getByText("Console updates: Up to date (0.4.1)")).toBeInTheDocument();
+  await fireEvent.click(screen.getByRole("button", { name: "Check the console for updates" }));
+  await settle();
+  expect(engine.sent("check_console_updates")).toHaveLength(1);
 });
 
 test("the screens show the console's previews", async () => {
@@ -345,7 +381,7 @@ test("console settings wait for the console", async () => {
   render(App);
   await settle();
   await openPage("Console");
-  expect(screen.getAllByText("Connect the console to change these.")).toHaveLength(2);
+  expect(screen.getAllByText("Connect the console to change these.")).toHaveLength(3);
 });
 
 test("console settings while the console restarts (the link is let go meanwhile)", async () => {

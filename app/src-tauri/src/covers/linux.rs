@@ -16,7 +16,9 @@ use dbus::blocking::stdintf::org_freedesktop_dbus::Properties;
 use dbus::blocking::Connection;
 use dbus::message::MatchRule;
 
-use super::{covers_by_key, mpris_keys, Cover, CoverCache, Playback, PlayerCover, Publisher};
+#[cfg(test)]
+use super::covers_by_key;
+use super::{mpris_keys, Cover, CoverCache, Playback, PlayerCover, Publisher};
 
 pub const ROOT_IFACE: &str = "org.mpris.MediaPlayer2";
 pub const PLAYER_IFACE: &str = "org.mpris.MediaPlayer2.Player";
@@ -35,6 +37,8 @@ struct Player {
     keys: Vec<String>,
     playback: Playback,
     art_url: Option<String>,
+    title: String,
+    artist: String,
 }
 
 enum Change {
@@ -56,7 +60,7 @@ pub fn run(mut publisher: Publisher) {
                     said = e;
                 }
                 // the players we knew are gone with the bus
-                if !publisher.publish(&HashMap::new()) {
+                if !publisher.publish_players(&[]) {
                     return;
                 }
                 std::thread::sleep(RETRY);
@@ -125,7 +129,7 @@ fn watch(publisher: &mut Publisher) -> Result<(), String> {
     for name in player_names(&conn)? {
         w.load(&conn, &name);
     }
-    if !publisher.publish(&w.covers()) {
+    if !publisher.publish_players(&w.covers()) {
         return Ok(());
     }
     loop {
@@ -151,7 +155,7 @@ fn watch(publisher: &mut Publisher) -> Result<(), String> {
                 }
             }
         }
-        if !publisher.publish(&w.covers()) {
+        if !publisher.publish_players(&w.covers()) {
             return Ok(());
         }
     }
@@ -203,6 +207,8 @@ impl Watcher {
                 keys,
                 playback: Playback::Other,
                 art_url: None,
+                title: String::new(),
+                artist: String::new(),
             },
         );
         self.refresh(conn, name);
@@ -219,31 +225,40 @@ impl Watcher {
             .as_ref()
             .and_then(|m| prop_cast::<String>(m, "mpris:artUrl").cloned())
             .filter(|u| !u.trim().is_empty());
+        let title = metadata
+            .as_ref()
+            .and_then(|m| prop_cast::<String>(m, "xesam:title").cloned())
+            .unwrap_or_default();
+        let artist = metadata
+            .as_ref()
+            .and_then(|m| prop_cast::<Vec<String>>(m, "xesam:artist").cloned())
+            .map(|a| a.join(", "))
+            .unwrap_or_default();
         if let Some(p) = self.players.get_mut(name) {
             p.playback = playback(&status);
             p.art_url = art;
+            p.title = title;
+            p.artist = artist;
         }
     }
 
-    /// Every app's cover now.
-    fn covers(&mut self) -> HashMap<String, Cover> {
-        let wanted: Vec<(Vec<String>, Playback, Option<String>)> = self
-            .players
-            .values()
-            .map(|p| (p.keys.clone(), p.playback.clone(), p.art_url.clone()))
-            .collect();
-        let players: Vec<PlayerCover> = wanted
+    /// Every player now, with its cover.
+    fn covers(&mut self) -> Vec<PlayerCover> {
+        let wanted: Vec<Player> = self.players.values().cloned().collect();
+        wanted
             .into_iter()
-            .map(|(keys, playback, url)| PlayerCover {
-                cover: match (&playback, url) {
+            .map(|p| PlayerCover {
+                cover: match (&p.playback, &p.art_url) {
                     (Playback::Other, _) | (_, None) => None,
-                    (_, Some(url)) => self.cover(&url),
+                    (_, Some(url)) => self.cover(url),
                 },
-                keys,
-                playback,
+                keys: p.keys,
+                playback: p.playback,
+                title: p.title,
+                artist: p.artist,
+                current: false,
             })
-            .collect();
-        covers_by_key(&players)
+            .collect()
     }
 
     /// The cover at an address, read or downloaded once.
@@ -438,9 +453,11 @@ mod tests {
                     keys: vec!["spotify".into()],
                     playback: playback(status),
                     art_url: Some(url.to_string()),
+                    title: String::new(),
+                    artist: String::new(),
                 },
             );
-            w.covers().get("spotify").cloned()
+            covers_by_key(&w.covers()).get("spotify").cloned()
         };
         assert_eq!(state(&mut w, "Playing", &red_url), Some(red.clone()));
         assert_eq!(state(&mut w, "Playing", &blue_url), Some(blue.clone()));
@@ -482,13 +499,24 @@ mod tests {
             let until = Instant::now() + Duration::from_secs(10);
             loop {
                 if let Ok(u) = rx.try_recv() {
-                    return u;
+                    if !u.covers.is_empty() {
+                        return u;
+                    }
+                    continue;
                 }
                 assert!(Instant::now() < until, "no cover change within 10 s");
                 std::thread::sleep(Duration::from_millis(20));
             }
         };
         let first = next(&mut rx);
+        // what's playing comes with it, for the main screen
+        let playing = first.now.clone().flatten().expect("something playing");
+        assert_eq!(
+            (playing.key.as_str(), playing.title.as_str()),
+            ("spotify", "Song")
+        );
+        assert!(playing.playing && playing.cover.is_some());
+        let first = first.covers;
         let keys: Vec<&str> = first.iter().map(|(k, _)| k.as_str()).collect();
         assert!(keys.contains(&"spotify"), "{keys:?}");
         let cover = first
@@ -503,6 +531,8 @@ mod tests {
         // stopped: no cover
         player.set(|s| s.status = "Stopped".into());
         let gone = next(&mut rx);
+        assert_eq!(gone.now, Some(None), "nothing playing once it stops");
+        let gone = gone.covers;
         assert!(gone.iter().all(|(_, c)| c.is_none()), "{gone:?}");
         // playing another song
         let art2 = dir.path().join("two.png");
@@ -512,7 +542,7 @@ mod tests {
             s.status = "Playing".into();
             s.art_url = Some(format!("file://{}", art2.display()));
         });
-        let back = next(&mut rx);
+        let back = next(&mut rx).covers;
         let c = back.iter().find(|(k, _)| k == "spotify").unwrap().1.clone();
         assert_eq!(c.unwrap(), Cover::from_image(&img2));
 
@@ -523,7 +553,7 @@ mod tests {
             let until = Instant::now() + Duration::from_secs(10);
             loop {
                 while let Ok(u) = rx.try_recv() {
-                    if let Some((_, c)) = u.into_iter().find(|(k, _)| k == "spotify") {
+                    if let Some((_, c)) = u.covers.into_iter().find(|(k, _)| k == "spotify") {
                         now = c;
                     }
                 }
@@ -564,7 +594,7 @@ mod tests {
         wait_for(&mut rx, Some(&img));
         // the player closes
         drop(player);
-        let closed = next(&mut rx);
+        let closed = next(&mut rx).covers;
         assert!(closed.iter().all(|(_, c)| c.is_none()), "{closed:?}");
         drop(bus);
     }

@@ -1,5 +1,6 @@
-//! Song covers: the picture of what an app is playing, shown on its fader screen in place of its
-//! icon (`ART`). The Python app has no such thing; this follows the rewrite spec.
+//! Song covers and what's playing. The console shows the song, the artist and the cover of
+//! what's playing on its main screen (`NOW`, `NOWART`); the faders' own covers (`ART`) are
+//! kept for the window but no longer sent to the fader screens.
 //!
 //! A watcher thread per platform finds the players and their covers:
 //! - **Windows:** the system's media sessions (`GlobalSystemMediaTransportControlsSessionManager`),
@@ -39,6 +40,10 @@ pub const MAX_BYTES: u64 = 8 * 1024 * 1024;
 pub const WEB_SIZE: u32 = 128;
 /// How many covers the watchers keep, so the same one isn't read or decoded twice.
 pub const CACHE_SIZE: usize = 32;
+/// The cover on a 240x320 main screen (inside the master dial).
+pub const MAIN_SMALL: usize = 88;
+/// The cover on a 320x480 main screen.
+pub const MAIN_LARGE: usize = 128;
 
 /// One song cover, ready for the console and the window.
 #[derive(Clone)]
@@ -47,6 +52,9 @@ pub struct Cover {
     pub id: String,
     /// 64x64 RGB565 little-endian, as `ART` sends it.
     pub pixels: Arc<Vec<u8>>,
+    /// The same at [`MAIN_SMALL`] and [`MAIN_LARGE`], for the main screen (`NOWART`).
+    pub main_small: Arc<Vec<u8>>,
+    pub main_large: Arc<Vec<u8>>,
     /// PNG for the window (up to 128x128).
     pub png: Arc<Vec<u8>>,
 }
@@ -76,7 +84,19 @@ impl Cover {
         Cover {
             id,
             pixels: Arc::new(pixels),
+            main_small: Arc::new(icons::to_rgb565_sized(img, MAIN_SMALL as u32)),
+            main_large: Arc::new(icons::to_rgb565_sized(img, MAIN_LARGE as u32)),
             png: Arc::new(icons::png(&pil::thumbnail(img, WEB_SIZE))),
+        }
+    }
+
+    /// The cover's pixels at one of the sizes the console takes (64, [`MAIN_SMALL`],
+    /// [`MAIN_LARGE`]).
+    pub fn at_size(&self, size: usize) -> &[u8] {
+        match size {
+            MAIN_LARGE => &self.main_large,
+            MAIN_SMALL => &self.main_small,
+            _ => &self.pixels,
         }
     }
 
@@ -95,8 +115,29 @@ impl Cover {
 
 /// What changed: app key -> its cover now (None: it has none any more).
 pub type CoverUpdates = Vec<(String, Option<Cover>)>;
+
+/// What's playing now, for the console's main screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NowPlaying {
+    /// The app it belongs to (best match), for the window.
+    pub key: String,
+    pub title: String,
+    pub artist: String,
+    /// Playing (false: paused).
+    pub playing: bool,
+    pub cover: Option<Cover>,
+}
+
+/// What the watcher sends the engine: cover changes, and what's playing when that changed.
+#[derive(Debug, Clone, Default)]
+pub struct CoverNews {
+    pub covers: CoverUpdates,
+    /// Some: what's playing changed (to None: nothing is).
+    pub now: Option<Option<NowPlaying>>,
+}
+
 /// Where the engine gets cover changes.
-pub type CoverReceiver = mpsc::UnboundedReceiver<CoverUpdates>;
+pub type CoverReceiver = mpsc::UnboundedReceiver<CoverNews>;
 
 // ---------------------------------------------------------------- matching players to apps
 
@@ -182,21 +223,44 @@ fn dedup(keys: Vec<String>) -> Vec<String> {
 }
 
 /// A player's state as the watchers see it.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum Playback {
     Playing,
     Paused,
     /// Stopped, closed, opening: no cover.
+    #[default]
     Other,
 }
 
 /// One player and the cover it shows now.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct PlayerCover {
     /// The app keys it may belong to, best first.
     pub keys: Vec<String>,
     pub playback: Playback,
     pub cover: Option<Cover>,
+    pub title: String,
+    pub artist: String,
+    /// The one the system shows as current (Windows' media flyout); Linux has no such thing.
+    pub current: bool,
+}
+
+/// What's playing: a playing player before a paused one, the system's current one first, then
+/// the first listed. Stopped players and ones with neither a title nor a cover don't count.
+pub fn now_playing(players: &[PlayerCover]) -> Option<NowPlaying> {
+    players
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.playback != Playback::Other)
+        .filter(|(_, p)| !p.title.trim().is_empty() || p.cover.is_some())
+        .min_by_key(|(i, p)| (p.playback.clone(), !p.current, *i))
+        .map(|(_, p)| NowPlaying {
+            key: p.keys.first().cloned().unwrap_or_default(),
+            title: p.title.trim().to_string(),
+            artist: p.artist.trim().to_string(),
+            playing: p.playback == Playback::Playing,
+            cover: p.cover.clone(),
+        })
 }
 
 /// Every app's cover from the players: for each key, the cover of a player that's playing
@@ -225,16 +289,32 @@ pub fn covers_by_key(players: &[PlayerCover]) -> HashMap<String, Cover> {
 
 /// Sends the engine what changed since the last call, and keeps the window's PNGs up to date.
 pub struct Publisher {
-    tx: mpsc::UnboundedSender<CoverUpdates>,
+    tx: mpsc::UnboundedSender<CoverNews>,
     last: HashMap<String, String>,
+    last_now: Option<NowPlaying>,
 }
 
 impl Publisher {
-    pub fn new(tx: mpsc::UnboundedSender<CoverUpdates>) -> Publisher {
+    pub fn new(tx: mpsc::UnboundedSender<CoverNews>) -> Publisher {
         Publisher {
             tx,
             last: HashMap::new(),
+            last_now: None,
         }
+    }
+
+    /// The players now: every app's cover and what's playing. False once the engine is gone.
+    pub fn publish_players(&mut self, players: &[PlayerCover]) -> bool {
+        let now = now_playing(players);
+        let now_changed = now != self.last_now;
+        if now_changed {
+            match &now {
+                Some(n) => log::debug!("now playing ({}): {} - {}", n.key, n.title, n.artist),
+                None => log::debug!("nothing playing"),
+            }
+            self.last_now = now.clone();
+        }
+        self.send(&covers_by_key(players), now_changed.then_some(now))
     }
 
     /// The engine still takes covers.
@@ -242,8 +322,12 @@ impl Publisher {
         !self.tx.is_closed()
     }
 
-    /// Every app's cover now. False once the engine is gone.
+    /// Every app's cover now (what's playing unchanged). False once the engine is gone.
     pub fn publish(&mut self, now: &HashMap<String, Cover>) -> bool {
+        self.send(now, None)
+    }
+
+    fn send(&mut self, now: &HashMap<String, Cover>, playing: Option<Option<NowPlaying>>) -> bool {
         let mut changes: CoverUpdates = Vec::new();
         for (key, cover) in now {
             if self.last.get(key) != Some(&cover.id) {
@@ -255,7 +339,7 @@ impl Publisher {
                 changes.push((key.clone(), None));
             }
         }
-        if changes.is_empty() {
+        if changes.is_empty() && playing.is_none() {
             return !self.tx.is_closed();
         }
         changes.sort_by(|a, b| a.0.cmp(&b.0));
@@ -267,7 +351,12 @@ impl Publisher {
             }
         }
         self.last = now.iter().map(|(k, c)| (k.clone(), c.id.clone())).collect();
-        self.tx.send(changes).is_ok()
+        self.tx
+            .send(CoverNews {
+                covers: changes,
+                now: playing,
+            })
+            .is_ok()
     }
 }
 
@@ -565,6 +654,7 @@ mod tests {
             keys: keys.iter().map(|k| k.to_string()).collect(),
             playback,
             cover: Some(cover.clone()),
+            ..Default::default()
         };
         let got = covers_by_key(&[
             player(&["firefox"], Playback::Paused, &a),
@@ -577,6 +667,7 @@ mod tests {
                 keys: vec!["vlc".into()],
                 playback: Playback::Playing,
                 cover: None,
+                ..Default::default()
             },
         ]);
         assert!(got.is_empty());
@@ -590,6 +681,66 @@ mod tests {
     }
 
     #[test]
+    fn whats_playing_is_a_playing_player_first_then_the_current_one() {
+        let a = Cover::from_image(&solid(8, 8, [200, 0, 0, 255]));
+        let player = |key: &str, playback: Playback, title: &str, current: bool| PlayerCover {
+            keys: vec![key.into()],
+            playback,
+            title: title.into(),
+            artist: "Artist".into(),
+            current,
+            cover: Some(a.clone()),
+        };
+        // paused loses to playing, even when it's the current one
+        let got = now_playing(&[
+            player("firefox", Playback::Paused, "Video", true),
+            player("spotify", Playback::Playing, "Song", false),
+        ])
+        .unwrap();
+        assert_eq!(
+            (got.key.as_str(), got.title.as_str(), got.playing),
+            ("spotify", "Song", true)
+        );
+        // two playing: the current one
+        let got = now_playing(&[
+            player("firefox", Playback::Playing, "Video", false),
+            player("spotify", Playback::Playing, "Song", true),
+        ])
+        .unwrap();
+        assert_eq!(got.key, "spotify");
+        // nothing but paused: that one
+        assert!(
+            !now_playing(&[player("vlc", Playback::Paused, "Film", false)])
+                .unwrap()
+                .playing
+        );
+        // stopped, or nothing to show: nothing
+        assert!(now_playing(&[player("vlc", Playback::Other, "Film", false)]).is_none());
+        let mut empty = player("vlc", Playback::Playing, " ", false);
+        empty.cover = None;
+        assert!(now_playing(&[empty]).is_none());
+    }
+
+    #[test]
+    fn whats_playing_is_published_when_it_changes() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut p = Publisher::new(tx);
+        let song = PlayerCover {
+            keys: vec!["covers-test-player".into()],
+            playback: Playback::Playing,
+            title: "Song".into(),
+            ..Default::default()
+        };
+        assert!(p.publish_players(std::slice::from_ref(&song)));
+        let news = rx.try_recv().unwrap();
+        assert_eq!(news.now.unwrap().unwrap().title, "Song");
+        assert!(p.publish_players(std::slice::from_ref(&song)));
+        assert!(rx.try_recv().is_err()); // nothing changed
+        assert!(p.publish_players(&[]));
+        assert_eq!(rx.try_recv().unwrap().now, Some(None));
+    }
+
+    #[test]
     fn only_changes_are_published_and_the_window_png_follows() {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let mut p = Publisher::new(tx);
@@ -599,14 +750,14 @@ mod tests {
         now.insert(key.to_string(), a.clone());
         assert!(p.publish(&now));
         assert_eq!(
-            rx.try_recv().unwrap(),
+            rx.try_recv().unwrap().covers,
             vec![(key.to_string(), Some(a.clone()))]
         );
         assert_eq!(web_cover(key).as_deref(), Some(&*a.png));
         assert!(p.publish(&now));
         assert!(rx.try_recv().is_err()); // nothing changed
         assert!(p.publish(&HashMap::new()));
-        assert_eq!(rx.try_recv().unwrap(), vec![(key.to_string(), None)]);
+        assert_eq!(rx.try_recv().unwrap().covers, vec![(key.to_string(), None)]);
         assert!(web_cover(key).is_none());
         drop(rx);
         assert!(!p.publish(&now));

@@ -185,12 +185,12 @@ cargo run -- --apps                                        # master, spotify, fi
 cargo test --lib live_pulseaudio -- --ignored --nocapture  # sets and mutes, checked with pactl
 ```
 
-## Song covers
+## What's playing
 
-New in this app (the Python one never sends `ART`): the cover of what an app is playing shows on
-its fader screen in place of its icon, and on its fader card and tray row in the windows.
-"Show song covers on the console" (`show_covers`) turns it off; turning it off takes the
-covers off the console.
+New in this app (the Python one sends none of it): the song, artist and cover of what's playing
+show on the console's main screen (the cover inside the master dial). The fader screens keep
+their icons. "Show what's playing ... on the console's main screen" (`show_covers`) turns it off;
+turning it off takes it off the console.
 
 - **Windows:** the system's media sessions (what the volume flyout's media controls show). A
   session belongs to the app whose exe name matches its id, with or without `.exe` (`Spotify.exe`,
@@ -202,12 +202,14 @@ covers off the console.
   `http(s)://` ones downloaded (5 s to connect, 10 s in all, at most 8 MB).
 - Only players that are playing or paused have a cover: it goes when playback stops or the
   player closes. Both watchers wake on the system's change events; neither polls.
-- On the console: `ART n 64 64 <pixels>` after the fader's `CH` (made exactly like icons), `ART n`
-  when the app has no cover any more, and again after any `CH` that changes the name or icon
-  (the console drops the cover then). A fader shows the cover of the app whose icon it shows,
-  else of another app it controls (a joined group's members in order, the app a collection
-  controls); never on the master fader. Over Bluetooth at most one picture a second: faders
-  take turns and the latest cover is the one that goes.
+- What's playing is the player that's playing (paused only when nothing plays), the system's
+  current session first; one with neither a title nor a cover doesn't count.
+- On the console: `NOW <title>|<artist>` (`NOW` when nothing plays) and `NOWART <s> <s> <pixels>`
+  (`NOWART`: no cover), each sent when it changes and again to a console that (re)starts. The
+  cover is 88x88 for a 240x320 main screen, 128x128 for a 320x480 one (`INFO main`), 64x64 over
+  Bluetooth.
+- Covers on the fader screens (`ART n`, see the protocol) are still in the controller but off
+  (`Controller::fader_covers`); its tests turn them on.
 - The window loads covers from `cover://<key>#<cover id>` (the id only changes the address when
   the picture changes).
 - `--diagnose` says `song covers: ok (MPRIS, 1 player(s) running)` or `unavailable (why)`.

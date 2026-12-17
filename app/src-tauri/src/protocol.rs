@@ -138,6 +138,36 @@ pub fn art(n: usize, rgb565: Option<&[u8]>) -> String {
     }
 }
 
+/// What the PC is playing, for the console's main screen; None: nothing.
+pub fn now(playing: Option<(&str, &str)>) -> String {
+    match playing {
+        Some((title, artist)) => {
+            let (title, artist) = (clean(title), clean(artist));
+            if title.is_empty() && artist.is_empty() {
+                "NOW".into()
+            } else {
+                format!("NOW {title}|{artist}")
+            }
+        }
+        None => "NOW".into(),
+    }
+}
+
+/// The cover of what's playing (size x size RGB565) for the main screen; None clears it.
+pub fn now_art(size: usize, rgb565: Option<&[u8]>) -> String {
+    match rgb565 {
+        Some(px) if !px.is_empty() && px.len() == size * size * 2 => {
+            format!("NOWART {size} {size} {}", b64(px))
+        }
+        _ => "NOWART".into(),
+    }
+}
+
+/// Ask the console to check for new firmware now (and install it).
+pub fn update() -> String {
+    "UPDATE".into()
+}
+
 pub fn get_settings() -> String {
     "GETSET".into()
 }
@@ -201,7 +231,13 @@ impl From<String> for SettingValue {
 
 /// One console setting (docs/protocol.md lists the keys). Booleans go as 0/1.
 pub fn set_setting(key: &str, value: &SettingValue) -> String {
-    let text = py::collapse(&value.as_text());
+    let raw = value.as_text();
+    // a Wi-Fi name or password keeps its spaces (but stays on one line)
+    let text = if matches!(key, "wifiSsid" | "wifiPass") {
+        raw.chars().filter(|c| !c.is_control()).collect()
+    } else {
+        py::collapse(&raw)
+    };
     format!("SET {key} {text}")
         .trim_end_matches(py::is_space)
         .to_string()
@@ -271,6 +307,33 @@ mod tests {
 
     fn pixels() -> Vec<u8> {
         (0..32).flat_map(|_| 0..=255u8).collect()
+    }
+
+    #[test]
+    fn whats_playing_lines() {
+        assert_eq!(
+            now(Some(("Song | Live", "Café Band"))),
+            "NOW Song / Live|Cafe Band"
+        );
+        assert_eq!(now(Some(("Song", ""))), "NOW Song|");
+        assert_eq!(now(Some((" ", ""))), "NOW");
+        assert_eq!(now(None), "NOW");
+        let px = vec![7u8; 16 * 16 * 2];
+        assert_eq!(now_art(16, Some(&px)), format!("NOWART 16 16 {}", b64(&px)));
+        assert_eq!(now_art(32, Some(&px)), "NOWART"); // the wrong size: nothing
+        assert_eq!(now_art(16, None), "NOWART");
+        assert_eq!(update(), "UPDATE");
+    }
+
+    #[test]
+    fn wifi_names_and_passwords_keep_their_spaces() {
+        let text = |t: &str| SettingValue::Text(t.into());
+        assert_eq!(
+            set_setting("wifiSsid", &text("My  Home\nNet")),
+            "SET wifiSsid My  HomeNet"
+        );
+        assert_eq!(set_setting("wifiPass", &text("a  b")), "SET wifiPass a  b");
+        assert_eq!(set_setting("haUrl", &text("a  b")), "SET haUrl a b");
     }
 
     #[test]

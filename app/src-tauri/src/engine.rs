@@ -225,6 +225,8 @@ pub enum Command {
         value: Value,
     },
     ReloadConsoleSettings,
+    /// Ask the console to check for new firmware now (and install it).
+    CheckConsoleUpdates,
     /// The window shows the Faders page (previews stream only then, and only over USB).
     SetPreview {
         on: bool,
@@ -361,7 +363,7 @@ enum Event {
     PingDue,
     UsbFound,
     PublishDue,
-    Covers(Option<crate::covers::CoverUpdates>),
+    Covers(Option<crate::covers::CoverNews>),
     /// A song cover waiting for its turn (Bluetooth) may go now.
     ArtDue,
     /// Time for the regular check for updates.
@@ -624,7 +626,12 @@ impl Engine {
                 self.end_session(AFTER_LOST);
             }
             Event::PublishDue => self.publish(),
-            Event::Covers(Some(updates)) => self.c.set_covers(updates),
+            Event::Covers(Some(news)) => {
+                if let Some(now) = news.now {
+                    self.c.set_now_playing(now);
+                }
+                self.c.set_covers(news.covers);
+            }
             Event::Covers(None) => self.covers = None,
             Event::ArtDue => self.c.sync(),
             Event::UpdateCheckDue => {
@@ -1111,6 +1118,10 @@ impl Engine {
                 self.c.reload_console_settings();
                 Ok(Value::Null)
             }
+            Command::CheckConsoleUpdates => {
+                self.c.check_console_updates();
+                Ok(Value::Null)
+            }
             Command::SetPreview { on } => {
                 self.ui_preview = on;
                 self.update_preview();
@@ -1500,7 +1511,7 @@ async fn join_opt<T>(handle: &mut Option<JoinHandle<T>>) -> T {
 
 async fn recv_covers(
     rx: &mut Option<crate::covers::CoverReceiver>,
-) -> Option<crate::covers::CoverUpdates> {
+) -> Option<crate::covers::CoverNews> {
     match rx {
         Some(rx) => rx.recv().await,
         None => std::future::pending().await,

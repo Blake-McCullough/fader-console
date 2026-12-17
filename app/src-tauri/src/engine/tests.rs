@@ -158,7 +158,7 @@ struct H {
     events: Arc<Recorder>,
     dir: tempfile::TempDir,
     /// Song cover changes, as the watcher sends them.
-    covers: mpsc::UnboundedSender<crate::covers::CoverUpdates>,
+    covers: mpsc::UnboundedSender<crate::covers::CoverNews>,
 }
 
 fn start(setup: impl FnOnce(&mut Config, &mut World)) -> H {
@@ -1363,44 +1363,88 @@ fn test_cover(rgb: [u8; 3]) -> crate::covers::Cover {
     ))
 }
 
-/// The console's lines that carry a picture, as (fader, cover id).
-fn pictures(lines: &[String], covers: &[&crate::covers::Cover]) -> Vec<(usize, String)> {
+/// What the watcher sends when `key` plays `title` by `artist` with `cover` (None: nothing plays).
+fn playing(
+    key: &str,
+    title: &str,
+    artist: &str,
+    cover: Option<&crate::covers::Cover>,
+) -> crate::covers::CoverNews {
+    let np = crate::covers::NowPlaying {
+        key: key.into(),
+        title: title.into(),
+        artist: artist.into(),
+        playing: true,
+        cover: cover.cloned(),
+    };
+    crate::covers::CoverNews {
+        covers: cover
+            .map(|c| (key.to_string(), Some(c.clone())))
+            .into_iter()
+            .collect(),
+        now: Some(Some(np)),
+    }
+}
+
+fn nothing_playing(key: &str) -> crate::covers::CoverNews {
+    crate::covers::CoverNews {
+        covers: vec![(key.to_string(), None)],
+        now: Some(None),
+    }
+}
+
+/// The `NOWART` lines with pixels, as (size, the id of the cover they show).
+fn main_covers(lines: &[String], covers: &[&crate::covers::Cover]) -> Vec<(usize, String)> {
     lines
         .iter()
-        .filter(|l| l.starts_with("ART ") && l.len() > 10)
+        .filter(|l| l.starts_with("NOWART ") && l.len() > 12)
         .map(|l| {
-            let n: usize = l.split(' ').nth(1).unwrap().parse().unwrap();
+            let size: usize = l.split(' ').nth(1).unwrap().parse().unwrap();
             let c = covers
                 .iter()
-                .find(|c| **l == protocol::art(n, Some(&c.pixels)))
+                .find(|c| **l == protocol::now_art(size, Some(c.at_size(size))))
                 .expect("a picture that wasn't sent to the engine");
-            (n, c.id.clone())
+            (size, c.id.clone())
         })
         .collect()
 }
 
 #[tokio::test(start_paused = true)]
-async fn song_covers_reach_the_console_and_the_window() {
+async fn whats_playing_goes_to_the_main_screen_not_the_faders() {
     let mut h = start(|_, w| w.usb = Some("COM5".into()));
     let mut con = h.link().await;
     settle().await;
     con.drain();
     let a = test_cover([30, 215, 96]);
     h.covers
-        .send(vec![("spotify".into(), Some(a.clone()))])
+        .send(playing("spotify", "Song", "Band", Some(&a)))
         .unwrap();
     settle().await;
     let lines = con.drain();
-    assert_eq!(pictures(&lines, &[&a]), [(1, a.id.clone())]);
+    assert!(lines.contains(&"NOW Song|Band".to_string()), "{lines:?}");
+    // a 240x320 main screen (the default until the console says otherwise)
+    assert_eq!(
+        main_covers(&lines, &[&a]),
+        [(crate::covers::MAIN_SMALL, a.id.clone())]
+    );
+    assert!(
+        !lines.iter().any(|l| l.starts_with("ART ")),
+        "no covers on the faders: {lines:?}"
+    );
     let state = h.engine.state().await.unwrap();
     assert_eq!(
         state["pages"][0]["faders"][0]["fader"]["cover"],
-        json!(format!("spotify#{}", a.id))
-    );
-    assert_eq!(
-        state["pages"][0]["faders"][1]["fader"]["cover"],
         Value::Null
     );
+
+    // a 3.5" main screen gets the bigger picture
+    con.say("INFO main 320x480");
+    settle().await;
+    assert_eq!(
+        main_covers(&con.drain(), &[&a]),
+        [(crate::covers::MAIN_LARGE, a.id.clone())]
+    );
+
     // turned off in the window: taken off the console
     h.call(Command::SetConfig {
         key: "show_covers".into(),
@@ -1408,7 +1452,7 @@ async fn song_covers_reach_the_console_and_the_window() {
     })
     .await
     .unwrap();
-    assert_eq!(con.drain(), ["ART 1"]);
+    assert_eq!(con.drain(), ["NOW", "NOWART"]);
     assert_eq!(h.saved()["show_covers"], json!(false));
     h.call(Command::SetConfig {
         key: "show_covers".into(),
@@ -1416,15 +1460,31 @@ async fn song_covers_reach_the_console_and_the_window() {
     })
     .await
     .unwrap();
-    assert_eq!(pictures(&con.drain(), &[&a]), [(1, a.id.clone())]);
+    let lines = con.drain();
+    assert_eq!(lines[0], "NOW Song|Band");
+    assert_eq!(
+        main_covers(&lines, &[&a]),
+        [(crate::covers::MAIN_LARGE, a.id.clone())]
+    );
     // the player stops
-    h.covers.send(vec![("spotify".into(), None)]).unwrap();
+    h.covers.send(nothing_playing("spotify")).unwrap();
     settle().await;
-    assert_eq!(con.drain(), ["ART 1"]);
+    assert_eq!(con.drain(), ["NOW", "NOWART"]);
+    // a console that restarts is told again
+    h.covers
+        .send(playing("spotify", "Song", "Band", Some(&a)))
+        .unwrap();
+    settle().await;
+    con.drain();
+    con.say("HELLO FaderConsole 0.4.1 4");
+    settle().await;
+    let lines = con.drain();
+    assert!(lines.contains(&"NOW Song|Band".to_string()), "{lines:?}");
+    assert_eq!(main_covers(&lines, &[&a]).len(), 1);
 }
 
 #[tokio::test(start_paused = true)]
-async fn over_bluetooth_one_cover_a_second_and_the_last_one_goes() {
+async fn over_bluetooth_the_main_screen_cover_is_small() {
     let mut h = start(|c, w| {
         c.transport = "ble".into();
         w.ble = Some("AA:BB:CC:DD:EE:FF".into());
@@ -1432,41 +1492,36 @@ async fn over_bluetooth_one_cover_a_second_and_the_last_one_goes() {
     let mut ble = h.link().await;
     settle().await;
     ble.drain();
-    let t0 = Instant::now();
-    let (a, b, c, d) = (
-        test_cover([255, 0, 0]),
-        test_cover([0, 255, 0]),
-        test_cover([0, 0, 255]),
-        test_cover([90, 90, 0]),
-    );
-    let all = [&a, &b, &c, &d];
+    let a = test_cover([255, 0, 0]);
     h.covers
-        .send(vec![
-            ("spotify".into(), Some(a.clone())),
-            ("discord".into(), Some(b.clone())),
-        ])
+        .send(playing("spotify", "Song", "", Some(&a)))
         .unwrap();
     settle().await;
-    assert_eq!(pictures(&ble.drain(), &all), [(1, a.id.clone())]);
-    // Spotify's song changes twice before Discord's turn
-    at(t0, 0.3).await;
-    h.covers
-        .send(vec![("spotify".into(), Some(c.clone()))])
-        .unwrap();
-    at(t0, 0.6).await;
-    h.covers
-        .send(vec![("spotify".into(), Some(d.clone()))])
-        .unwrap();
-    at(t0, 0.99).await;
-    assert!(pictures(&ble.drain(), &all).is_empty());
-    at(t0, 1.01).await;
-    assert_eq!(pictures(&ble.drain(), &all), [(2, b.id.clone())]);
-    at(t0, 1.99).await;
-    assert!(pictures(&ble.drain(), &all).is_empty());
-    at(t0, 2.01).await;
-    assert_eq!(pictures(&ble.drain(), &all), [(1, d.id.clone())]); // C never went
-    at(t0, 5.0).await;
-    assert!(pictures(&ble.drain(), &all).is_empty());
+    let lines = ble.drain();
+    assert!(lines.contains(&"NOW Song|".to_string()), "{lines:?}");
+    assert_eq!(
+        main_covers(&lines, &[&a]),
+        [(crate::icons::SIZE, a.id.clone())]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_console_can_be_asked_to_update() {
+    let mut h = start(|_, w| w.usb = Some("COM5".into()));
+    let mut con = h.link().await;
+    settle().await;
+    con.drain();
+    h.call(Command::CheckConsoleUpdates).await.unwrap();
+    assert_eq!(con.drain(), ["UPDATE"]);
+    let state = h.engine.state().await.unwrap();
+    assert_eq!(
+        state["console_info"]["update"],
+        json!("Checking for updates...")
+    );
+    con.say("INFO update Up to date (0.4.1)");
+    settle().await;
+    let state = h.engine.state().await.unwrap();
+    assert_eq!(state["console_info"]["update"], json!("Up to date (0.4.1)"));
 }
 
 // ---------------------------------------------------------------- updates
