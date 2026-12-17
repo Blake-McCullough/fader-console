@@ -439,13 +439,19 @@ mod tests {
         let ending = std::thread::spawn(move || {
             assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(Message::Quit));
             std::thread::sleep(Duration::from_millis(700));
+            // the time before letting go: --quit may see the lock free (and answer) before this
+            // thread runs again, so the time after would race it
+            let letting_go = Instant::now();
             running.release();
-            Instant::now()
+            letting_go
         });
         assert!(quit_at(&addr, Duration::from_secs(5)));
         let answered = Instant::now();
-        let released = ending.join().unwrap();
-        assert!(answered >= released, "--quit answered before the lock went");
+        let letting_go = ending.join().unwrap();
+        assert!(
+            answered >= letting_go,
+            "--quit answered before the lock went"
+        );
         assert!(Instance::acquire_at(addr.clone(), Duration::ZERO).is_some());
     }
 
