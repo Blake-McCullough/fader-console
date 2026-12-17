@@ -40,6 +40,7 @@ void VolumeMode::onPcLine(const String &line) {
   String args = sp < 0 ? String() : line.substring(sp + 1);
 
   if (cmd == "HELLO") {
+    lostLink = false;
     PcLink::send(String("HELLO FaderConsole ") + FW_VERSION + " " + NUM_FADERS);
     PcLink::send(String("MODE ") + (active ? "pc" : "home"));
     asked = "";
@@ -219,6 +220,12 @@ void VolumeMode::loop() {
       for (auto &c : ch) { c.assigned = false; c.idle = false; c.hasArt = false; }
       masterKnown = false;
       clearNowPlaying();
+      lostLink = true;
+    } else if (lostLink) {
+      // the PC was silent long enough for the channels to be cleared, then came back without
+      // saying hello (a stall, not a new connection): say hello so it sends everything again
+      lostLink = false;
+      PcLink::send(String("HELLO FaderConsole ") + FW_VERSION + " " + NUM_FADERS);
     }
     if (active) redraw();
   }

@@ -78,6 +78,7 @@ void poll() {
   int32_t det = (c - encUsed) / steps;
   if (det != 0) {
     encUsed += det * steps;
+    if (settings.encReverse) det = -det;
     // turned while the knob is pressed in: "press and turn" (no click or long press for that press)
     if (swDown && !swLongSent) { swTurned = true; push(EvType::PressTurn, det); }
     else push(EvType::Turn, det);

@@ -28,7 +28,9 @@ struct HaAreaName {          // every area with lights, hidden ones included (fo
 class HomeAssistant {
  public:
   void begin();
-  void loop();
+  // mayConnect: (re)connecting may stall the loop for a moment, so the console only does it
+  // when nothing else needs the loop (not while the PC app drives the faders)
+  void loop(bool mayConnect);
   bool configured() const { return url.length() && token.length(); }
   bool online() { return ws.connected() && authed; }
   bool ready() { return online() && structureLoaded; }
@@ -54,6 +56,7 @@ class HomeAssistant {
   bool authed = false, structureLoaded = false;
   uint32_t nextId = 1, tplId = 0, subId = 0;
   uint32_t lastAttempt = 0, lastStructure = 0, retryDelay = 5000;
+  uint32_t tryUntil = 0;     // connect regardless of mayConnect until then (settings just changed)
   String err;
 
   void handle(const char *data, size_t len);

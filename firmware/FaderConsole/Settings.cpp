@@ -19,6 +19,7 @@ void Settings::load() {
   ledBrightness = prefs.getUChar("ledBright", 40);
   backlight = prefs.getUChar("backlight", 200);
   encStepsPerDetent = prefs.getUChar("encSteps", 4);
+  encReverse = prefs.getBool("encRev", false);
   screenInvert = prefs.getBool("scrInv", true);
   mainInvert = prefs.getBool("mainInv", false);
   mainFlip = prefs.getBool("mainFlip", false);
@@ -46,6 +47,7 @@ void Settings::save() {
   prefs.putUChar("ledBright", ledBrightness);
   prefs.putUChar("backlight", backlight);
   prefs.putUChar("encSteps", encStepsPerDetent);
+  prefs.putBool("encRev", encReverse);
   prefs.putBool("scrInv", screenInvert);
   prefs.putBool("mainInv", mainInvert);
   prefs.putBool("mainFlip", mainFlip);

@@ -8,6 +8,7 @@
 #include "MotorFaders.h"
 #include "OtaUpdate.h"
 #include <WiFi.h>
+#include <esp_system.h>
 
 namespace PcSettings {
 
@@ -36,6 +37,7 @@ static String value(const String &key) {
   if (key == "haToken") return settings.haToken.length() ? "1" : "0";     // never sent back, only whether it's set
   if (key == "hiddenAreas") return settings.hiddenAreas;
   if (key == "faderReverse") return String(settings.faderReverse);
+  if (key == "encReverse") return settings.encReverse ? "1" : "0";
   if (key == "wifiSsid") return settings.wifiSsid;
   if (key == "wifiPass") return settings.wifiPass.length() ? "1" : "0";   // never sent back either
   return String();
@@ -43,9 +45,28 @@ static String value(const String &key) {
 
 static const char *const KEYS[] = {"backlight", "mainScreen", "mainInvert", "mainFlip", "faderInvert",
                                    "ledCount", "ledBrightness", "encSteps", "bluetooth", "autoUpdate",
-                                   "haUrl", "haToken", "hiddenAreas", "faderReverse", "wifiSsid", "wifiPass"};
+                                   "haUrl", "haToken", "hiddenAreas", "faderReverse", "encReverse", "wifiSsid", "wifiPass"};
 
 static void sendValue(const String &key) { PcLink::send("SET " + key + " " + value(key)); }
+
+// Why the console last started, in words (the PC app logs it: a crash or a power dip shows up there).
+static const char *resetReason() {
+  switch (esp_reset_reason()) {
+    case ESP_RST_POWERON: return "power on";
+    case ESP_RST_EXT: return "reset button";
+    case ESP_RST_SW: return "restarted itself";
+    case ESP_RST_PANIC: return "crash";
+    case ESP_RST_INT_WDT: return "interrupt watchdog";
+    case ESP_RST_TASK_WDT: return "task watchdog";
+    case ESP_RST_WDT: return "watchdog";
+    case ESP_RST_DEEPSLEEP: return "deep sleep";
+    case ESP_RST_BROWNOUT: return "power dip (brownout)";
+    case ESP_RST_SDIO: return "SDIO";
+    case ESP_RST_USB: return "USB";
+    case ESP_RST_JTAG: return "JTAG";
+    default: return "unknown";
+  }
+}
 
 static void sendInfo() {
   PcLink::send("INFO wifi " + (Net::wifiConnected() ? WiFi.SSID() : String("-")));
@@ -54,6 +75,8 @@ static void sendInfo() {
   PcLink::send("INFO ha " + h);
   PcLink::send("INFO main " + String(Screens::MW) + "x" + String(Screens::MH));
   PcLink::send("INFO update " + OtaUpdate::status());
+  PcLink::send(String("INFO reset ") + resetReason());
+  PcLink::send("INFO uptime " + String(millis() / 1000));
 }
 
 static bool flag(const String &v) { return v.toInt() != 0; }
@@ -97,6 +120,8 @@ static void set(const String &key, String v) {
   } else if (key == "hiddenAreas") {
     settings.hiddenAreas = v;
     ha.refresh();
+  } else if (key == "encReverse") {
+    settings.encReverse = flag(v);
   } else if (key == "faderReverse") {
     settings.faderReverse = constrain(v.toInt(), 0, 15);
     MotorFaders::setReverse(settings.faderReverse);

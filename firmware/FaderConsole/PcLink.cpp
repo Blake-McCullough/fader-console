@@ -20,6 +20,9 @@ static int qh = 0, qt = 0;
 
 static Transport active = LINK_NONE;
 static uint32_t lastRx = 0;
+// The PC pings every 2 s; this long without a line and the link counts as gone (the channels are
+// cleared). Long enough for a short stall (a Wi-Fi hiccup) not to count.
+static const uint32_t SILENT_MS = 10000;
 
 // ------------------------------- Bluetooth LE (Nordic UART service) ----------------
 #define NUS_SERVICE "6E400001-B5A3-F393-E0A9-E50E24DCCA9E"
@@ -118,7 +121,9 @@ static void pushLine(const char *s, size_t len, Transport t) {
   String line;
   line.reserve(len);
   line.concat(s, len);
-  if (line.startsWith("HELLO")) active = t;
+  // a PC saying hello takes the link, unless that's over Bluetooth while a wired link is live
+  bool wiredLive = (active == LINK_USB || active == LINK_UART) && millis() - lastRx < SILENT_MS;
+  if (line.startsWith("HELLO") && !(t == LINK_BLE && wiredLive)) active = t;
   if (active == LINK_NONE) active = t;
   if (t == active) lastRx = millis();
   int n = (qh + 1) % QN;
@@ -139,7 +144,11 @@ static void feed(LineBuf &lb, int c, Transport t) {
 
 void begin() {
   for (LineBuf *lb : {&lbUsb, &lbUart, &lbBle}) lb->buf = (char *)ps_malloc(LINK_LINE_MAX);
-  Serial.setRxBufferSize(16384);
+  // The USB port drops what doesn't fit in its receive buffer while the loop is busy (a now-playing
+  // cover is ~21 KB in one line; the PC app paces big lines too), and blocks the loop in 256-byte
+  // steps when sending: room for both (internal RAM, shared with Wi-Fi and Bluetooth).
+  Serial.setRxBufferSize(32768);
+  Serial.setTxBufferSize(4096);
   Serial.begin(115200);                       // USB port of the ESP32-S3 (baud rate doesn't matter)
   Serial0.setRxBufferSize(16384);
   Serial0.begin(921600);                      // the board's USB-serial chip port
@@ -184,7 +193,7 @@ void sendRaw(const char *data, size_t n) {
 
 bool onUsb() { return active == LINK_USB || active == LINK_UART; }
 
-bool connected() { return active != LINK_NONE && millis() - lastRx < 6000; }
+bool connected() { return active != LINK_NONE && millis() - lastRx < SILENT_MS; }
 bool usbActive() { return connected() && (active == LINK_USB || active == LINK_UART); }
 bool bleConnected() { return bleConn; }
 

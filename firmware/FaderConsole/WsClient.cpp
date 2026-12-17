@@ -8,7 +8,10 @@ bool WsClient::connect(const String &host, uint16_t port, const String &path, bo
   close();
   if (secure) { tls.setInsecure(); cl = &tls; }      // local Home Assistant often uses a self-signed certificate
   else cl = &plain;
-  if (!cl->connect(host.c_str(), port)) { cl = nullptr; return false; }
+  // short timeouts: this runs on the console's main loop (see HomeAssistant::loop). The timeout
+  // overloads aren't virtual, so each is called on its own client (else TLS would be skipped).
+  bool ok = secure ? tls.connect(host.c_str(), port, 1500) : plain.connect(host.c_str(), port, 1500);
+  if (!ok) { cl = nullptr; return false; }
 
   uint8_t key[16];
   for (auto &b : key) b = esp_random() & 0xFF;
@@ -25,7 +28,7 @@ bool WsClient::connect(const String &host, uint16_t port, const String &path, bo
   // read the HTTP response headers
   String head;
   uint32_t t0 = millis();
-  while (millis() - t0 < 5000) {
+  while (millis() - t0 < 2500) {
     while (cl->available()) {
       char c = cl->read();
       head += c;

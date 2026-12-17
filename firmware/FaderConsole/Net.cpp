@@ -51,6 +51,9 @@ static void handleRoot() {
   p += "<label>LED brightness (0-255)</label><input name=ledb type=number min=0 max=255 value=" + String(settings.ledBrightness) + ">";
   p += "<label>Screen brightness (10-255)</label><input name=bl type=number min=10 max=255 value=" + String(settings.backlight) + ">";
   p += "<label>Encoder steps per click (4 for most EC11, 2 if it skips)</label><input name=enc type=number min=1 max=8 value=" + String(settings.encStepsPerDetent) + ">";
+  p += "<label><input type=checkbox name=encrev value=1";
+  if (settings.encReverse) p += " checked";
+  p += "> Knob turns the wrong way (reverse it)</label>";
   p += "<label><input type=checkbox name=inv value=1";
   if (settings.screenInvert) p += " checked";
   p += "> Invert fader screen colours (untick if colours look like a negative)</label>";
@@ -88,6 +91,7 @@ static void handleSave() {
   settings.ledBrightness = constrain(arg("ledb").toInt(), 0, 255);
   settings.backlight = constrain(arg("bl").toInt(), 10, 255);
   settings.encStepsPerDetent = constrain(arg("enc").toInt(), 1, 8);
+  settings.encReverse = web.hasArg("encrev");
   settings.screenInvert = web.hasArg("inv");
   settings.faderReverse = 0;
   for (int i = 0; i < NUM_FADERS; i++) if (web.hasArg(("rev" + String(i + 1)).c_str())) settings.faderReverse |= 1 << i;

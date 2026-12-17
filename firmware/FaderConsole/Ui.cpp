@@ -14,21 +14,51 @@ static const uint16_t BLACK = 0x0000, WHITE = 0xFFFF;
 static const uint16_t GREY = rgb565(0x5A5F66), DARK = rgb565(0x1E2228), MID = rgb565(0x9AA0A6);
 static const uint16_t RED = rgb565(0xE5484D), GREEN = rgb565(0x46C46E), AMBER = rgb565(0xF5A623);
 
-// text centred horizontally at baseline y, shortened with ".." if too wide
-static void centred(GFXcanvas16 &c, const GFXfont *font, const String &s, int y, uint16_t col, int maxW) {
-  c.setFont(font);
+// width of `s` in a GFX font, with `track` extra pixels between letters (negative: tighter)
+static int textWidth(const GFXfont *f, const String &s, int track) {
+  int w = 0;
+  for (size_t i = 0; i < s.length(); i++) {
+    uint8_t ch = s[i];
+    if (ch < f->first || ch > f->last) continue;
+    w += f->glyph[ch - f->first].xAdvance + (i ? track : 0);
+  }
+  return w;
+}
+
+// `s` from x at baseline y, `track` pixels between letters
+static void drawTracked(GFXcanvas16 &c, const GFXfont *f, const String &s, int x, int y, int track) {
+  c.setFont(f);
+  for (size_t i = 0; i < s.length(); i++) {
+    uint8_t ch = s[i];
+    if (ch < f->first || ch > f->last) continue;
+    c.setCursor(x, y);
+    c.write(ch);
+    x += f->glyph[ch - f->first].xAdvance + track;
+  }
+}
+
+// text centred horizontally at baseline y. Too wide: letters 1 px closer, then the `narrower`
+// font if there is one, then shortened with "..". Never wrapped onto a second line.
+static void centred(GFXcanvas16 &c, const GFXfont *font, const String &s, int y, uint16_t col, int maxW,
+                    const GFXfont *narrower = nullptr) {
+  c.setTextWrap(false);
   c.setTextColor(col);
   c.setTextSize(1);
+  struct Try { const GFXfont *f; int track; };
+  const Try tries[] = {{font, 0}, {font, -1}, {narrower, 0}, {narrower, -1}};
+  for (const Try &t : tries) {
+    if (t.f && textWidth(t.f, s, t.track) <= maxW) {
+      drawTracked(c, t.f, s, (c.width() - textWidth(t.f, s, t.track)) / 2, y, t.track);
+      return;
+    }
+  }
+  const GFXfont *f = narrower ? narrower : font;
   String t = s;
-  int16_t x1, y1; uint16_t w, h;
-  c.getTextBounds(t, 0, y, &x1, &y1, &w, &h);
-  while (t.length() > 1 && w > maxW) {
+  while (t.length() > 1 && textWidth(f, t, -1) > maxW) {
     t.remove(t.length() - (t.endsWith("..") ? 3 : 1));
     if (!t.endsWith("..")) t += "..";
-    c.getTextBounds(t, 0, y, &x1, &y1, &w, &h);
   }
-  c.setCursor((c.width() - (int)w) / 2 - x1, y);
-  c.print(t);
+  drawTracked(c, f, t, (c.width() - textWidth(f, t, -1)) / 2, y, -1);
 }
 
 static void drawBulb(GFXcanvas16 &c, int cx, int cy, uint16_t col, bool on) {
@@ -120,15 +150,19 @@ void drawChannel(int idx, const Channel &ch) {
   if (ch.idle) centred(c, &FreeSansBold12pt7b, "--", valY, GREY, W - 2);
   else if (ch.muted) centred(c, &FreeSansBold12pt7b, ch.glyph == Glyph::Bulb ? "OFF" : "MUTE", valY, ch.glyph == Glyph::Bulb ? MID : RED, W - 2);
   else bigPercent(c, ch.pct, valY, WHITE);
-  centred(c, &FreeSansBold9pt7b, ch.name, 134, ch.idle ? MID : WHITE, W - 4);
+  centred(c, &FreeSansBold9pt7b, ch.name, 134, ch.idle ? MID : WHITE, W - 2, &FreeSans9pt7b);
 
   if (ch.note.length()) {
+    String note = ch.note;
+    const int maxChars = W / 6;
+    if ((int)note.length() > maxChars) note = note.substring(0, maxChars - 2) + "..";
+    c.setTextWrap(false);
     c.setFont(nullptr);
     c.setTextSize(1);
     c.setTextColor(MID);
-    int w = ch.note.length() * 6;
+    int w = note.length() * 6;
     c.setCursor(max(0, (W - w) / 2), 146);
-    c.print(ch.note);
+    c.print(note);
   }
   Screens::markDirty(idx);
 }

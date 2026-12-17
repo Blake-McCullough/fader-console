@@ -269,5 +269,6 @@ void loop() {
   if (view != View::Closed && millis() - menuTouched > 30000) closeMenu();
   Leds::show();
   Screens::flush();
+  PcLink::poll();                               // drawing takes a while: keep the USB buffer drained
   PcSettings::loop();
 }

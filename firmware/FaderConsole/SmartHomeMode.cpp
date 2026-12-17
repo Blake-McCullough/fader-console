@@ -1,4 +1,5 @@
 #include "SmartHomeMode.h"
+#include "PcLink.h"
 #include "HomeAssistant.h"
 #include "MotorFaders.h"
 #include "Leds.h"
@@ -55,7 +56,7 @@ void SmartHomeMode::enter() {
 }
 
 void SmartHomeMode::loop() {
-  ha.loop();
+  ha.loop(active || !PcLink::connected());
   if (ha.structureVersion != seenStructure) {
     seenStructure = ha.structureVersion;
     buildPages();

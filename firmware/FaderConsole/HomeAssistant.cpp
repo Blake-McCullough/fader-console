@@ -56,23 +56,27 @@ void HomeAssistant::reconfigure() {
   structureVersion++;
   lastAttempt = 0;
   retryDelay = 0;
+  tryUntil = millis() + 60000;               // so the PC app shows whether the new settings work
 }
 
 void HomeAssistant::refresh() {
   if (online()) requestStructure();
 }
 
-void HomeAssistant::loop() {
+void HomeAssistant::loop(bool mayConnect) {
   if (!configured()) return;
   ws.poll();
   if (!ws.connected()) {
     authed = false;
+    if (!mayConnect && (int32_t)(millis() - tryUntil) >= 0) return;
     if (!Net::wifiConnected() || millis() - lastAttempt < retryDelay) return;
     lastAttempt = millis();
-    retryDelay = 5000;
+    // 5 s after a drop, then longer each time it can't be reached (up to a minute)
+    retryDelay = retryDelay < 5000 ? 5000 : retryDelay >= 30000 ? 60000 : retryDelay * 2;
     String target = Net::resolve(host);
     if (!ws.connect(target, port, path, secure)) { err = "Can't reach Home Assistant"; return; }
     err = "";
+    retryDelay = 5000;
     return;
   }
   // refresh the area list now and then (areas / lights added in Home Assistant)

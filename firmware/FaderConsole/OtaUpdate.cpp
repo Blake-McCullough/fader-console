@@ -50,19 +50,21 @@ static bool install() {
   return false;   // on success the console restarts before we get here
 }
 
-bool checkNow(bool doInstall) {
-  lastCheck = millis();
-  checkedOnce = true;
-  if (!Net::wifiConnected()) { stat = "No Wi-Fi"; return false; }
+// Asks GitHub for the latest release of `repo`. Touches nothing but its arguments, so it can run
+// on its own task. True if it's newer than this firmware.
+static bool fetch(const String &repo, String &latestOut, String &assetOut, String &statOut) {
+  latestOut = "";
+  assetOut = "";
+  if (!Net::wifiConnected()) { statOut = "No Wi-Fi"; return false; }
   NetworkClientSecure client;
   client.useBuiltinCACertBundle();
   HTTPClient http;
-  String url = "https://api.github.com/repos/" + settings.updateRepo + "/releases/latest";
-  if (!http.begin(client, url)) { stat = "Can't reach GitHub"; return false; }
+  String url = "https://api.github.com/repos/" + repo + "/releases/latest";
+  if (!http.begin(client, url)) { statOut = "Can't reach GitHub"; return false; }
   http.setUserAgent("fader-console/" FW_VERSION);
   http.addHeader("Accept", "application/vnd.github+json");
   int code = http.GET();
-  if (code != 200) { stat = "GitHub said " + String(code); http.end(); return false; }
+  if (code != 200) { statOut = "GitHub said " + String(code); http.end(); return false; }
 
   JsonDocument filter;
   filter["tag_name"] = true;
@@ -71,17 +73,59 @@ bool checkNow(bool doInstall) {
   JsonDocument doc;
   DeserializationError e = deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filter));
   http.end();
-  if (e) { stat = "Bad reply from GitHub"; return false; }
+  if (e) { statOut = "Bad reply from GitHub"; return false; }
 
-  latest = doc["tag_name"] | "";
-  assetUrl = "";
+  latestOut = doc["tag_name"] | "";
   for (JsonVariantConst a : doc["assets"].as<JsonArrayConst>())
-    if (strcmp(a["name"] | "", FW_ASSET_NAME) == 0) assetUrl = a["browser_download_url"] | "";
-  if (latest.isEmpty() || assetUrl.isEmpty()) { stat = "No firmware in the latest release"; return false; }
-  if (!newer(latest, FW_VERSION)) { stat = "Up to date (" FW_VERSION ")"; return false; }
-  stat = "New version " + latest;
-  if (doInstall) install();
+    if (strcmp(a["name"] | "", FW_ASSET_NAME) == 0) assetOut = a["browser_download_url"] | "";
+  if (latestOut.isEmpty() || assetOut.isEmpty()) { statOut = "No firmware in the latest release"; return false; }
+  if (!newer(latestOut, FW_VERSION)) { statOut = "Up to date (" FW_VERSION ")"; return false; }
+  statOut = "New version " + latestOut;
   return true;
+}
+
+// The automatic checks run on a task of their own: talking to GitHub takes a few seconds, and the
+// console has to keep answering the PC (and moving the faders) meanwhile.
+static volatile bool bgRunning = false, bgDone = false;
+static bool bgFound = false;
+static String bgRepo, bgLatest, bgAsset, bgStat;      // only the task touches these while it runs
+
+static void checkTask(void *) {
+  bgFound = fetch(bgRepo, bgLatest, bgAsset, bgStat);
+  bgDone = true;
+  vTaskDelete(nullptr);
+}
+
+static void startBackgroundCheck() {
+  lastCheck = millis();
+  checkedOnce = true;
+  bgRepo = settings.updateRepo;
+  bgDone = false;
+  bgRunning = true;
+  if (xTaskCreatePinnedToCore(checkTask, "update-check", 16384, nullptr, 1, nullptr, 0) != pdPASS) {
+    bgRunning = false;
+    stat = "Can't check now";
+  }
+}
+
+// A finished background check: its result. True if it found a newer version.
+static bool takeBackgroundResult() {
+  bgRunning = false;
+  latest = bgLatest;
+  assetUrl = bgAsset;
+  stat = bgStat;
+  return bgFound;
+}
+
+bool checkNow(bool doInstall) {
+  // asked for (the menu, the PC app): wait for a check that's running, then ask again
+  for (uint32_t t0 = millis(); bgRunning && !bgDone && millis() - t0 < 20000;) delay(20);
+  if (bgRunning && bgDone) takeBackgroundResult();
+  lastCheck = millis();
+  checkedOnce = true;
+  bool found = fetch(settings.updateRepo, latest, assetUrl, stat);
+  if (found && doInstall) install();
+  return found;
 }
 
 void loop(bool idle) {
@@ -89,7 +133,13 @@ void loop(bool idle) {
   if (!wifiSince) wifiSince = millis();
   // first check 30 s after joining Wi-Fi, then every 6 hours
   bool due = (!checkedOnce && millis() - wifiSince > 30000) || (checkedOnce && millis() - lastCheck > 6UL * 3600 * 1000);
-  if (due) pendingInstall = checkNow(false) && settings.autoUpdate && !devBuild();
+  if (bgRunning) {
+    if (!bgDone) return;
+    pendingInstall = takeBackgroundResult() && settings.autoUpdate && !devBuild();
+  } else if (due) {
+    startBackgroundCheck();
+    return;
+  }
   if (pendingInstall && idle) { pendingInstall = false; install(); }
 }
 
