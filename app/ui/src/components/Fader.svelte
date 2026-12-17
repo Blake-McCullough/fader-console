@@ -2,6 +2,8 @@
   // A channel strip's fader: a groove filled from the bottom in the fader's colour and a light
   // thumb. A real range input sits on top (rotated), so mouse, touch and keyboard all work:
   // arrows move it by 1, Page Up / Page Down by 10. Dragging sends ~25 updates a second.
+  import { untrack } from "svelte";
+  import { glide } from "../lib/glide";
   import { throttle } from "../lib/throttle";
 
   interface Props {
@@ -23,6 +25,12 @@
 
   // while you move it, the engine's (older) value doesn't make it jump back
   const shown = $derived(holding ? local : Math.max(0, Math.min(100, Math.round(value))));
+  // drawn: follows your hand at once, glides to what the console and the PC change
+  const pos = glide(untrack(() => value)); // starts where it is; the effect below moves it
+  $effect(() => {
+    if (holding) pos.set(local, { instant: true });
+    else pos.target = Math.max(0, Math.min(100, value));
+  });
 
   function hold() {
     holding = true;
@@ -56,9 +64,9 @@
 </script>
 
 <div class="fader" class:disabled style:--fill={muted ? "#4A505B" : `#${color}`} style:--line="#{color}">
-  <div class="groove"><div class="filled" style:height="{disabled ? 0 : shown}%"></div></div>
+  <div class="groove"><div class="filled" style:height="{disabled ? 0 : pos.current}%"></div></div>
   {#if !disabled}
-    <div class="thumb" style:bottom="{shown}%"><span class="line"></span></div>
+    <div class="thumb" style:bottom="{pos.current}%"><span class="line"></span></div>
   {/if}
   <input
     type="range"

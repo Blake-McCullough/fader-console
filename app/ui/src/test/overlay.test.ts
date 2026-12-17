@@ -46,6 +46,23 @@ test("shows what the console changed, and fades out", async () => {
   expect(box).not.toHaveClass("shown");
 });
 
+test("the level glides while the same app keeps changing, and jumps to another app", async () => {
+  pretendEngine(undefined, { last_overlay: null });
+  render(Overlay);
+  await settle();
+  await act(() => emit("overlay", spotify));
+  expect(screen.getByText("42%")).toBeInTheDocument();
+  await act(() => emit("overlay", { ...spotify, volume: 80 }));
+  // on its way, not there at once
+  expect(screen.queryByText("80%")).not.toBeInTheDocument();
+  await new Promise((r) => setTimeout(r, 500));
+  await settle();
+  expect(screen.getByText("80%")).toBeInTheDocument();
+  // another app: its own level straight away
+  await act(() => emit("overlay", { ...spotify, name: "Discord", icon_key: "discord", volume: 10 }));
+  expect(screen.getByText("10%")).toBeInTheDocument();
+});
+
 test("a window just made shows the change that made it", async () => {
   pretendEngine(undefined, { last_overlay: { ...spotify, name: "Master volume", icon_key: "master", volume: 70 } });
   render(Overlay);

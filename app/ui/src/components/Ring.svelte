@@ -1,6 +1,7 @@
 <script lang="ts">
   // A 270° dial: open at the bottom, filled clockwise from the bottom left.
-  import type { Snippet } from "svelte";
+  import { untrack, type Snippet } from "svelte";
+  import { clamp, glide } from "../lib/glide";
 
   interface Props {
     size: number;
@@ -14,7 +15,11 @@
   const r = $derived((size - stroke) / 2);
   const c = $derived(2 * Math.PI * r);
   const arc = $derived(c * 0.75);
-  const v = $derived(Math.max(0, Math.min(100, value)));
+  const level = glide(untrack(() => value)); // starts where it is; the effect below moves it
+  $effect(() => {
+    level.target = clamp(value);
+  });
+  const v = $derived(level.current);
 </script>
 
 <div class="ring" style:width="{size}px" style:height="{size}px">

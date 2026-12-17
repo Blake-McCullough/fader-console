@@ -5,6 +5,7 @@
   import { listen } from "@tauri-apps/api/event";
   import AppIcon from "./components/AppIcon.svelte";
   import { api } from "./lib/api";
+  import { glide } from "./lib/glide";
   import type { Overlay } from "./lib/types";
 
   /** The app hides the window 1.6 s after the last change: fade out just before that. */
@@ -13,8 +14,13 @@
   let o = $state<Overlay | null>(null);
   let shown = $state(false);
   let timer: ReturnType<typeof setTimeout> | undefined;
+  /** The level drawn: glides while the same thing keeps changing. */
+  const level = glide(0);
 
   function show(next: Overlay) {
+    const same = shown && o !== null && o.icon_key === next.icon_key && o.name === next.name;
+    if (same) level.target = next.volume;
+    else level.set(next.volume, { instant: true });
     o = next;
     shown = true;
     clearTimeout(timer);
@@ -41,10 +47,14 @@
     <div class="text">
       <div class="top">
         <span class="name">{o.name}</span>
-        <span class="level">{o.muted ? "Muted" : `${o.volume}%`}</span>
+        <span class="level">{o.muted ? "Muted" : `${Math.round(level.current)}%`}</span>
       </div>
       <div class="track" aria-hidden="true">
-        <div class="fill" style:width="{o.volume}%" style:background={o.muted ? "#5b616b" : `#${o.color}`}></div>
+        <div
+          class="fill"
+          style:transform="translateX({level.current - 100}%)"
+          style:background={o.muted ? "#5b616b" : `#${o.color}`}
+        ></div>
       </div>
     </div>
   </div>
@@ -132,8 +142,9 @@
   }
 
   .fill {
+    width: 100%;
     height: 100%;
     border-radius: 3px;
-    transition: width 0.08s linear;
+    will-change: transform;
   }
 </style>

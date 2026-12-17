@@ -1,6 +1,8 @@
 <script lang="ts">
   // A horizontal volume slider (the master, and the flyout's rows). Arrows move it by 1,
   // Page Up / Page Down by 10; dragging sends ~25 updates a second.
+  import { untrack } from "svelte";
+  import { glide } from "../lib/glide";
   import { throttle } from "../lib/throttle";
 
   interface Props {
@@ -36,6 +38,13 @@
   let release: ReturnType<typeof setTimeout> | null = null;
   const send = throttle<number>((v) => onchange(v), 40);
   const shown = $derived(holding ? local : Math.max(0, Math.min(100, Math.round(value))));
+  // drawn (the thumb too, so the input's own value): follows your hand at once, glides to
+  // what the console and the PC change
+  const pos = glide(untrack(() => value)); // starts where it is; the effect below moves it
+  $effect(() => {
+    if (holding) pos.set(local, { instant: true });
+    else pos.target = Math.max(0, Math.min(100, value));
+  });
 
   function set(v: number, now = false) {
     v = Math.max(0, Math.min(100, Math.round(v)));
@@ -62,12 +71,12 @@
   type="range"
   min="0"
   max="100"
-  step="1"
-  value={shown}
+  step="any"
+  value={pos.current}
   aria-label={label}
   aria-valuetext={muted ? `${shown}%, muted` : `${shown}%`}
   {disabled}
-  style:--pos="{shown}"
+  style:--pos="{pos.current}"
   style:--track="{track}px"
   style:--thumb="{thumb}px"
   style:--fill={muted ? mutedFill : fill}
