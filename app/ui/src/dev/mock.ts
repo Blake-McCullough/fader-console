@@ -1,5 +1,6 @@
 // Runs the windows in a plain browser against a made-up engine (npm run dev, then open
-// /mock.html or /mock.html?view=flyout). Not part of the app's build.
+// /mock.html, /mock.html?view=flyout or /mock.html?view=overlay&volume=42&muted). Not part of
+// the app's build.
 import { emit } from "@tauri-apps/api/event";
 import { mockConvertFileSrc, mockIPC } from "@tauri-apps/api/mocks";
 import { FAKE_COVER, fakeSnapshot } from "./fakeState";
@@ -45,6 +46,15 @@ mockIPC(
         publish();
         return null;
       }
+      case "last_overlay":
+        return {
+          name: params.get("name") ?? "Spotify",
+          icon_key: params.get("key") ?? "spotify",
+          has_icon: false,
+          color: params.get("color") ?? "1ED760",
+          volume: Number(params.get("volume") ?? 42),
+          muted: params.has("muted"),
+        };
       default:
         return null;
     }

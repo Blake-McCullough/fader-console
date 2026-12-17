@@ -13,12 +13,16 @@
     grey?: boolean;
     cover?: string | null;
     radius?: number;
+    /** Whether the app has an icon (default: what the engine's snapshot says). */
+    known?: boolean;
   }
-  let { key, name, size, color, grey = false, cover = null, radius }: Props = $props();
+  let { key, name, size, color, grey = false, cover = null, radius, known }: Props = $props();
 
   let failed = $state<string | null>(null);
   const r = $derived(radius ?? Math.round(size * 0.22));
-  const hasIcon = $derived(!!key && key !== MASTER && (live.snap?.icons ?? []).includes(key));
+  const hasIcon = $derived(
+    !!key && key !== MASTER && (known ?? (live.snap?.icons ?? []).includes(key)),
+  );
   const src = $derived(cover ? coverUrl(cover) : hasIcon && key ? iconUrl(key) : null);
   const tile = $derived(grey ? "4A4F59" : (color || fallbackColor(key || name || "?")));
   const letter = $derived((name.trim()[0] ?? "?").toUpperCase());

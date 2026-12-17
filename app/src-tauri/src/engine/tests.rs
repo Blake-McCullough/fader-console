@@ -134,6 +134,7 @@ struct Recorder {
     states: Mutex<Vec<(Instant, Value)>>,
     screens: Mutex<Vec<Screens>>,
     quit: AtomicBool,
+    overlays: Mutex<Vec<Overlay>>,
 }
 
 impl Events for Recorder {
@@ -146,6 +147,9 @@ impl Events for Recorder {
     }
     fn quit(&self) {
         self.quit.store(true, Ordering::SeqCst);
+    }
+    fn overlay(&self, overlay: &Overlay) {
+        self.overlays.lock().unwrap().push(overlay.clone());
     }
 }
 
@@ -1503,6 +1507,29 @@ async fn over_bluetooth_the_main_screen_cover_is_small() {
         main_covers(&lines, &[&a]),
         [(crate::icons::SIZE, a.id.clone())]
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_fader_moved_by_hand_shows_the_overlay_unless_it_is_off() {
+    let mut h = start(|_, w| w.usb = Some("COM5".into()));
+    let con = h.link().await;
+    settle().await;
+    let overlays = |h: &H| h.events.overlays.lock().unwrap().clone();
+    con.say("ENC 1");
+    settle().await;
+    let shown = overlays(&h);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(shown[0].name, "Master volume");
+    h.call(Command::SetConfig {
+        key: "volume_overlay".into(),
+        value: json!(false),
+    })
+    .await
+    .unwrap();
+    assert_eq!(h.saved()["volume_overlay"], json!(false));
+    con.say("ENC 1");
+    settle().await;
+    assert_eq!(overlays(&h).len(), 1);
 }
 
 #[tokio::test(start_paused = true)]

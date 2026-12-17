@@ -51,6 +51,19 @@ export interface Config {
   poll_interval: number;
   check_updates: boolean;
   show_covers: boolean;
+  volume_overlay: boolean;
+}
+
+/** What the volume overlay shows: the console just changed this. */
+export interface Overlay {
+  name: string;
+  /** The app whose icon it shows, or "master". */
+  icon_key: string | null;
+  has_icon: boolean;
+  /** "RRGGBB" */
+  color: string;
+  volume: number;
+  muted: boolean;
 }
 
 /** What a fader controls right now. */

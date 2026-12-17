@@ -33,7 +33,7 @@ use crate::audio::thread::AudioThread;
 use crate::audio::{AudioBackend, AudioError, Session};
 use crate::autostart::Autostart;
 use crate::config::{self, Config, Group, KnownApp, Page, Slot, NUM_FADERS};
-use crate::controller::{Connection, Controller, IconRequest, Snapshot};
+use crate::controller::{Connection, Controller, IconRequest, Overlay, Snapshot};
 use crate::icons::{IconInfo, MemoryIconStore};
 use crate::protocol::{self, SettingValue};
 use crate::py;
@@ -110,6 +110,8 @@ pub trait Events: Send + Sync + 'static {
     fn screens(&self, screens: &Screens);
     /// The engine stopped because quitting was asked for: the app should end.
     fn quit(&self);
+    /// The `overlay` event: the console changed a volume or a mute (with `volume_overlay` on).
+    fn overlay(&self, _overlay: &Overlay) {}
 }
 
 /// Events that go nowhere.
@@ -655,6 +657,11 @@ impl Engine {
     fn after_event(&mut self) {
         if self.c.take_status_changed() && self.link.is_some() {
             self.update_status();
+        }
+        if let Some(overlay) = self.c.take_overlay() {
+            if self.c.config.volume_overlay {
+                self.events.overlay(&overlay);
+            }
         }
         for req in self.c.take_icon_requests() {
             if let Some(jobs) = &self.icon_jobs {
@@ -1412,7 +1419,7 @@ fn set_config(cfg: &mut Config, key: &str, value: &Value) -> Result<bool, String
         "poll_interval",
         "check_updates",
     ];
-    if !KEYS.contains(&key) && key != "show_covers" {
+    if !KEYS.contains(&key) && !matches!(key, "show_covers" | "volume_overlay") {
         return Err(format!("no setting {key:?}"));
     }
     match key {

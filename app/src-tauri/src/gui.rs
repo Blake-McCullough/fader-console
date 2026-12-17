@@ -10,6 +10,10 @@
 //!   frameless, on top, not in the taskbar. Windows: a left click on the tray icon opens and
 //!   closes it, above the icon. Linux: "Quick controls" in the tray menu, top right. It closes
 //!   on Esc and when it loses focus.
+//! - The volume overlay is a third window (`?view=overlay`): when the console changes a volume
+//!   or a mute, it shows what and how much at the top of the main screen for a moment, over
+//!   other windows (and borderless games), without taking the focus. Made when first needed,
+//!   let go of after 5 minutes without changes.
 
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -26,7 +30,7 @@ use tauri::{
 use tokio::task::JoinHandle;
 
 use crate::config::Config;
-use crate::controller::Snapshot;
+use crate::controller::{Overlay, Snapshot};
 use crate::engine::{self, Command, EngineHandle, Events, Options, Screens};
 use crate::flyout;
 use crate::instance::Instance;
@@ -48,6 +52,14 @@ const PAGES: [&str; 6] = [
     "updates",
 ];
 const FLYOUT: &str = "flyout";
+const OVERLAY: &str = "overlay";
+/// The overlay's size and its distance from the top of the screen (logical pixels).
+const OVERLAY_SIZE: (f64, f64) = (380.0, 92.0);
+const OVERLAY_TOP: f64 = 28.0;
+/// How long the overlay stays up after the last change (it fades out at the end).
+const OVERLAY_FOR: Duration = Duration::from_millis(1600);
+/// A hidden overlay is let go of after this long without changes.
+const OVERLAY_LET_GO: Duration = Duration::from_secs(300);
 const TRAY_ID: &str = "main";
 /// Tray icon size (the system scales it).
 const TRAY_ICON: u32 = 32;
@@ -78,6 +90,10 @@ impl Events for TauriEvents {
     fn quit(&self) {
         self.0.exit(0);
     }
+
+    fn overlay(&self, overlay: &Overlay) {
+        show_overlay(&self.0, overlay.clone());
+    }
 }
 
 /// The windows' and the tray's own state (the engine owns everything else).
@@ -95,6 +111,12 @@ struct Shell {
     shown_count: AtomicU64,
     /// The same for the flyout.
     flyout_count: AtomicU64,
+    /// What the overlay shows, and when that came.
+    overlay: Mutex<Option<(Overlay, Instant)>>,
+    /// Counts the overlay's changes; a pending hide only acts if it's unchanged.
+    overlay_count: AtomicU64,
+    /// The overlay is up.
+    overlay_up: AtomicBool,
 }
 
 struct FlyoutPlace {
@@ -178,6 +200,7 @@ fn make_main(
 
 static MAKING_MAIN: AtomicBool = AtomicBool::new(false);
 static MAKING_FLYOUT: AtomicBool = AtomicBool::new(false);
+static MAKING_OVERLAY: AtomicBool = AtomicBool::new(false);
 
 /// Makes a window on a thread of its own, once at a time (`busy`). Tauri's window builder can
 /// deadlock on Windows (WebView2) when it runs inside an event handler such as a tray click.
@@ -487,6 +510,163 @@ fn toggle_flyout(app: &tauri::AppHandle, anchor: Option<flyout::Rect>) {
     }
 }
 
+// ---------------------------------------------------------------- the volume overlay
+
+fn make_overlay(app: &tauri::AppHandle) -> tauri::Result<tauri::WebviewWindow> {
+    let (w, h) = OVERLAY_SIZE;
+    WebviewWindowBuilder::new(
+        app,
+        OVERLAY,
+        WebviewUrl::App("index.html?view=overlay".into()),
+    )
+    .title("Fader Console volume")
+    .inner_size(w, h)
+    // held by min = max, as the flyout's
+    .resizable(true)
+    .min_inner_size(w, h)
+    .max_inner_size(w, h)
+    .decorations(false)
+    .transparent(true)
+    .shadow(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .focused(false)
+    .focusable(false)
+    .visible(false)
+    .build()
+}
+
+/// Top centre of the main screen's work area.
+fn place_overlay(app: &tauri::AppHandle, w: &tauri::WebviewWindow) {
+    let monitor = app
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| w.current_monitor().ok().flatten());
+    let Some(monitor) = monitor else {
+        return;
+    };
+    let scale = monitor.scale_factor();
+    let area = monitor.work_area();
+    let x = area.position.x as f64 + (area.size.width as f64 - OVERLAY_SIZE.0 * scale) / 2.0;
+    let y = area.position.y as f64 + OVERLAY_TOP * scale;
+    let _ = w.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
+}
+
+/// Shows the overlay on top without activating it (a game keeps the keyboard and mouse).
+fn overlay_up(w: &tauri::WebviewWindow) {
+    #[cfg(windows)]
+    if let Ok(hwnd) = w.hwnd() {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+        };
+        // tao's show activates the window once it exists
+        // SAFETY: a window handle of this process, still open
+        unsafe {
+            let _ = SetWindowPos(
+                HWND(hwnd.0),
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            );
+        }
+        return;
+    }
+    let _ = w.show();
+}
+
+fn overlay_down(w: &tauri::WebviewWindow) {
+    #[cfg(windows)]
+    if let Ok(hwnd) = w.hwnd() {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+        // SAFETY: a window handle of this process, still open
+        unsafe {
+            let _ = ShowWindow(HWND(hwnd.0), SW_HIDE);
+        }
+        return;
+    }
+    let _ = w.hide();
+}
+
+/// The console changed a volume: show it, and hide it again once nothing changed for a while.
+fn show_overlay(app: &tauri::AppHandle, overlay: Overlay) {
+    let Some(shell) = app.try_state::<Shell>() else {
+        return;
+    };
+    *shell.overlay.lock().unwrap() = Some((overlay.clone(), Instant::now()));
+    let count = shell.overlay_count.fetch_add(1, Ordering::SeqCst) + 1;
+    match app.get_webview_window(OVERLAY) {
+        Some(w) => {
+            let _ = app.emit_to(OVERLAY, "overlay", &overlay);
+            if !shell.overlay_up.swap(true, Ordering::SeqCst) {
+                place_overlay(app, &w);
+                overlay_up(&w);
+            }
+        }
+        None => {
+            let app = app.clone();
+            // its page asks for what to show (`last_overlay`) once it's loaded
+            off_the_handler(&MAKING_OVERLAY, move || match make_overlay(&app) {
+                Ok(w) => {
+                    let Some(shell) = app.try_state::<Shell>() else {
+                        return;
+                    };
+                    let recent = shell
+                        .overlay
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .is_some_and(|(_, at)| at.elapsed() < OVERLAY_FOR);
+                    if recent && !shell.overlay_up.swap(true, Ordering::SeqCst) {
+                        place_overlay(&app, &w);
+                        overlay_up(&w);
+                    }
+                }
+                Err(e) => log::warn!("can't open the volume overlay: {e}"),
+            });
+        }
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let unchanged = |app: &tauri::AppHandle| {
+            app.try_state::<Shell>()
+                .is_some_and(|s| s.overlay_count.load(Ordering::SeqCst) == count)
+        };
+        tokio::time::sleep(OVERLAY_FOR).await;
+        if !unchanged(&app) {
+            return;
+        }
+        if let (Some(w), Some(shell)) = (app.get_webview_window(OVERLAY), app.try_state::<Shell>())
+        {
+            shell.overlay_up.store(false, Ordering::SeqCst);
+            overlay_down(&w);
+        }
+        tokio::time::sleep(OVERLAY_LET_GO).await;
+        if !unchanged(&app) {
+            return;
+        }
+        if let Some(w) = app.get_webview_window(OVERLAY) {
+            log::debug!("letting go of the volume overlay");
+            let _ = w.destroy();
+        }
+    });
+}
+
+/// What the overlay shows now (None once it's gone): for its page, when it has just loaded.
+#[tauri::command]
+fn last_overlay(app: tauri::AppHandle) -> Option<Overlay> {
+    let shell = app.try_state::<Shell>()?;
+    let last = shell.overlay.lock().unwrap();
+    last.as_ref()
+        .filter(|(_, at)| at.elapsed() < OVERLAY_FOR)
+        .map(|(o, _)| o.clone())
+}
+
 struct EngineTask(Mutex<Option<JoinHandle<()>>>);
 
 /// Runs the app with its window (hidden at first with `background`).
@@ -542,6 +722,7 @@ pub fn run(
             open_flyout,
             close_flyout,
             fit_flyout,
+            last_overlay,
             quit,
         ])
         .setup(move |app| {
@@ -565,6 +746,9 @@ pub fn run(
                 page: Mutex::new(None),
                 shown_count: AtomicU64::new(0),
                 flyout_count: AtomicU64::new(0),
+                overlay: Mutex::new(None),
+                overlay_count: AtomicU64::new(0),
+                overlay_up: AtomicBool::new(false),
             });
             if let Err(e) = make_tray(app.handle()) {
                 log::warn!("can't make the tray icon: {e}");

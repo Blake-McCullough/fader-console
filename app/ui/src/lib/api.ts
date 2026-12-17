@@ -2,7 +2,7 @@
 // The windows never change settings themselves: every change is a command, and the engine
 // sends back a new snapshot.
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
-import type { Slot, Snapshot } from "./types";
+import type { Overlay, Slot, Snapshot } from "./types";
 
 /** The app's version as baked in at build time (x.y.z, or x.y.z-dev+sha). */
 export function appVersion(): Promise<string> {
@@ -10,8 +10,9 @@ export function appVersion(): Promise<string> {
 }
 
 /**
- * Where the window gets an app's icon (a PNG, up to 64x64): the app's `icon://` address,
- * spelled the way this system's web view wants it. Not found until the app's icon is known.
+ * Where the window gets an app's icon (a PNG, up to 128x128, see-through around the icon): the
+ * app's `icon://` address, spelled the way this system's web view wants it. Not found until the
+ * app's icon is known.
  */
 export function iconUrl(key: string): string {
   return convertFileSrc(key, "icon");
@@ -50,6 +51,7 @@ export const api = {
     invoke("change_setting", { key, value }),
   reloadConsoleSettings: () => invoke("reload_console_settings"),
   checkConsoleUpdates: () => invoke("check_console_updates"),
+  lastOverlay: () => invoke<Overlay | null>("last_overlay"),
   setPreview: (on: boolean) => invoke("set_preview", { on }),
   wantIcons: (keys: string[]) => invoke("want_icons", { keys }),
   reconnect: () => invoke("reconnect"),

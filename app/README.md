@@ -146,26 +146,37 @@ cargo run -- --quit                               # a third: stops it
 - **Tray flyout** (design C): the same front end at `index.html?view=flyout`, a frameless
   window fitted to its content. Windows: left-click the tray icon. Linux: "Quick controls"
   in the tray menu. Esc or clicking elsewhere closes it.
+- **Volume overlay**: `index.html?view=overlay`, a frameless, transparent window at the top
+  centre of the main screen. When the console changes a volume or a mute (a fader moved by
+  hand, the knob, a mute button; never a change made on the PC) it shows the app, its level
+  and whether it's muted, and goes 1.6 s after the last change. It never takes the focus
+  (Windows: shown with `SWP_NOACTIVATE`), so a game keeps the keyboard and mouse; it shows
+  over borderless games, not exclusive full screen ones. "Show the volume at the top of the
+  screen..." (`volume_overlay`) turns it off. Made when first needed, let go of after 5
+  minutes without changes.
 - The front end only sends commands (`ui/src/lib/api.ts`) and draws the engine's `state` and
   `screens` events; it never writes `config.json`.
 - To work on the windows without the app, `cd ui && npm run dev` and open
-  `http://localhost:5173/mock.html` (or `/mock.html?view=flyout`): the windows against
+  `http://localhost:5173/mock.html` (or `?view=flyout`, `?view=overlay&volume=42`): the windows against
   made-up state (`ui/src/dev/`, not part of the build).
 
 ## Audio, icons and media keys
 
 - **Windows:** the default output device's volume is the master; every audio session is one
   app, keyed by its exe (`spotify.exe`, named `Spotify`; the system sounds are `system`). The
-  device is looked up again every 3 s and after any error. Icons are the exe's own icon.
+  device is looked up again every 3 s and after any error. Icons are the exe's own icon,
+  taken at 256x256 and drawn onto black and onto white, which gives its see-through parts back.
   Buttons 5 and up press the media keys.
 - **Linux:** the default sink is the master; the playing streams are grouped by program
   (`application.process.binary`, else `application.name`). If the sound server goes away the
   app shows nothing and connects again when it's back. Icons come from the programs'
-  `.desktop` files and the icon themes (PNG, SVG, XPM; Flatpak and Snap folders too). Buttons 5
+  `.desktop` files and the icon themes (PNG at 128 or the closest size, SVG drawn at 128, XPM;
+  Flatpak and Snap folders too). Buttons 5
   and up go to the playing MPRIS player over D-Bus, or to `playerctl` if no player answers.
-- Icons are looked up once per app (and "no icon" is remembered) and made exactly like the
-  Python app makes them, so the console's stored icons stay valid. The window gets them as PNG
-  from `icon://<key>` (`iconUrl()` in `ui/src/lib/api.ts`).
+- Icons are looked up once per app (and "no icon" is remembered). The console's 64x64 is
+  made from the picture exactly like the Python app makes it (fitted onto black, RGB565). The
+  window gets the picture itself, up to 128x128 and see-through around the icon, as PNG from
+  `icon://<key>` (`iconUrl()` in `ui/src/lib/api.ts`), so icons stay sharp on scaled-up screens.
 
 ### Trying the Linux audio without a desktop
 

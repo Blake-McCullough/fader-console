@@ -1,7 +1,9 @@
 //! App icons for the console, as the Python app's `icons.py` makes them: each app's icon is
 //! found (the exe's icon on Windows, the desktop file's icon on Linux), fitted into 64x64 on
 //! black, turned into RGB565 and given an accent colour. The store the controller asks keeps
-//! them by app and by icon id; the window gets a PNG of each through `icon://<key>`.
+//! them by app and by icon id; the window gets a PNG of each through `icon://<key>`: the
+//! icon at up to [`WEB_SIZE`] (it shows them at up to 52 px, on screens scaled up to 2x), with
+//! its see-through parts kept.
 
 #[cfg(target_os = "linux")]
 pub mod linux;
@@ -20,6 +22,8 @@ use sha1::{Digest, Sha1};
 use crate::controller::IconRequest;
 
 pub const SIZE: usize = 64;
+/// The largest the window's PNG of an icon is.
+pub const WEB_SIZE: u32 = 128;
 
 /// Accent colours for apps without an icon (and the master channel).
 pub const PALETTE: [u32; 8] = [
@@ -163,7 +167,7 @@ impl IconInfo {
             pixels: to_rgb565(img),
             color: accent_color(img),
         };
-        (info, png(&pil::thumbnail(img, SIZE as u32)))
+        (info, png(&pil::thumbnail(img, WEB_SIZE)))
     }
 
     /// The icon of app `key` from 64x64 RGB pixels.
@@ -219,6 +223,35 @@ impl IconStore for MemoryIconStore {
         }
         self.by_key.insert(key.to_string(), info);
     }
+}
+
+/// A picture drawn onto black and onto white (`size` x `size`, BGRX bytes, as Windows draws
+/// icons) back to the picture itself, see-through parts and all: where it lets a background
+/// show, the two differ by how much it lets through. None if nothing was drawn.
+pub fn unblend(on_black: &[u8], on_white: &[u8], size: u32) -> Option<RgbaImage> {
+    let n = (size * size) as usize;
+    if on_black.len() != n * 4 || on_white.len() != n * 4 {
+        return None;
+    }
+    let mut img = RgbaImage::new(size, size);
+    let mut any = false;
+    for ((px, b), w) in img
+        .pixels_mut()
+        .zip(on_black.as_chunks::<4>().0)
+        .zip(on_white.as_chunks::<4>().0)
+    {
+        let through: u32 = (0..3).map(|c| w[c].saturating_sub(b[c]) as u32).sum();
+        let alpha = 255 - (through as f32 / 3.0).round().min(255.0) as u8;
+        if alpha == 0 {
+            continue;
+        }
+        any = true;
+        // on black, each colour is the picture's times its alpha
+        let colour =
+            |c: usize| ((b[c] as u32 * 255 + alpha as u32 / 2) / alpha as u32).min(255) as u8;
+        *px = image::Rgba([colour(2), colour(1), colour(0), alpha]);
+    }
+    any.then_some(img)
 }
 
 /// A PNG of an RGBA picture.
@@ -369,6 +402,36 @@ mod tests {
         assert_eq!(pixel(&data, 32, 2), 0x0000); // bar above the image
         let clear = to_rgb565(&solid(64, 64, [255, 0, 0, 0]));
         assert_eq!(pixel(&clear, 5, 5), 0);
+    }
+
+    #[test]
+    fn a_picture_comes_back_from_drawings_on_black_and_white() {
+        let pic = test_picture(16, 16, 7, "random");
+        let onto = |level: f32| -> Vec<u8> {
+            pic.pixels()
+                .flat_map(|p| {
+                    let a = p[3] as f32 / 255.0;
+                    let c = |v: u8| (v as f32 * a + level * (1.0 - a)).round() as u8;
+                    [c(p[2]), c(p[1]), c(p[0]), 0]
+                })
+                .collect()
+        };
+        let back = unblend(&onto(0.0), &onto(255.0), 16).unwrap();
+        for (got, want) in back.pixels().zip(pic.pixels()) {
+            let a = want[3];
+            assert!(got[3].abs_diff(a) <= 1, "alpha {got:?} {want:?}");
+            if a >= 64 {
+                // colours of nearly see-through pixels can't come back exactly (and don't show)
+                for c in 0..3 {
+                    assert!(got[c].abs_diff(want[c]) <= 4, "{got:?} {want:?}");
+                }
+            } else if a == 0 {
+                assert_eq!(got[3], 0);
+            }
+        }
+        // nothing drawn: no icon
+        assert!(unblend(&[0; 16 * 16 * 4], &[255; 16 * 16 * 4], 16).is_none());
+        assert!(unblend(&[0; 4], &[255; 8], 1).is_none());
     }
 
     #[test]

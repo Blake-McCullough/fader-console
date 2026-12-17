@@ -45,6 +45,7 @@ export function fakeConfig(): Config {
     poll_interval: 0.3,
     check_updates: true,
     show_covers: true,
+    volume_overlay: true,
   };
 }
 

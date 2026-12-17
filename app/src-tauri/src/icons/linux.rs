@@ -1,6 +1,8 @@
 //! Linux app icons, found like the Python app finds them: the program's `.desktop` file says
-//! which icon it uses, and the icon is looked up in the icon themes (PNG at the sizes closest
-//! to 64 first, `hicolor` preferred), then the pixmaps folders, then scalable SVGs.
+//! which icon it uses, and the icon is looked up in the icon themes (PNG at 128, which the
+//! window shows sharp, and the sizes closest to it first, `hicolor` preferred), then the
+//! pixmaps folders, then scalable SVGs (drawn at 128). The Python app went for 64 first; the
+//! console's 64x64 made from a bigger picture is as good.
 //! SVGs are drawn with resvg (the Python app could only when cairosvg happened to be
 //! installed).
 
@@ -10,7 +12,7 @@ use std::sync::OnceLock;
 
 use image::RgbaImage;
 
-use super::SIZE;
+use super::WEB_SIZE;
 
 /// Where desktop files and icons are looked for.
 #[derive(Debug, Clone)]
@@ -294,7 +296,7 @@ pub fn find_icon_file(dirs: &IconDirs, name: &str) -> Option<PathBuf> {
     }
     let file = format!("{name}.png");
     let theme_lists: Vec<Vec<PathBuf>> = dirs.icon_bases.iter().map(|b| themes(b)).collect();
-    for size in [64, 128, 96, 48, 256, 512, 32] {
+    for size in [128, 256, 96, 512, 64, 48, 32] {
         let sub = format!("{size}x{size}");
         for themes in &theme_lists {
             let mut hits: Vec<PathBuf> = themes
@@ -350,7 +352,7 @@ fn read_picture(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
     Ok(Some(data))
 }
 
-/// Opens an icon file: SVG (drawn at 64x64), XPM, or anything the image crate reads.
+/// Opens an icon file: SVG (drawn at 128x128), XPM, or anything the image crate reads.
 pub fn open_image(path: &Path) -> Option<RgbaImage> {
     let data = match read_picture(path) {
         Ok(Some(d)) => d,
@@ -376,14 +378,14 @@ pub fn open_image(path: &Path) -> Option<RgbaImage> {
     img.filter(|i| i.width() > 0 && i.height() > 0)
 }
 
-/// Draws an SVG into 64x64 (keeping its aspect, centred, see-through around it).
+/// Draws an SVG into 128x128 (keeping its aspect, centred, see-through around it).
 pub fn render_svg(data: &[u8]) -> Option<RgbaImage> {
     use resvg::{tiny_skia, usvg};
     let tree = usvg::Tree::from_data(data, &usvg::Options::default()).ok()?;
     let size = tree.size();
-    let side = SIZE as f32;
+    let side = WEB_SIZE as f32;
     let scale = (side / size.width()).min(side / size.height());
-    let mut pixmap = tiny_skia::Pixmap::new(SIZE as u32, SIZE as u32)?;
+    let mut pixmap = tiny_skia::Pixmap::new(WEB_SIZE, WEB_SIZE)?;
     let dx = (side - size.width() * scale) / 2.0;
     let dy = (side - size.height() * scale) / 2.0;
     let transform = tiny_skia::Transform::from_scale(scale, scale).post_translate(dx, dy);
@@ -396,7 +398,7 @@ pub fn render_svg(data: &[u8]) -> Option<RgbaImage> {
             [c.red(), c.green(), c.blue(), c.alpha()]
         })
         .collect();
-    RgbaImage::from_raw(SIZE as u32, SIZE as u32, rgba)
+    RgbaImage::from_raw(WEB_SIZE, WEB_SIZE, rgba)
 }
 
 #[cfg(test)]
@@ -517,21 +519,28 @@ mod tests {
         t.put("/usr/share/icons/hicolor/48x48/apps/app.png", &red);
         t.put("/usr/share/icons/hicolor/256x256/apps/app.png", &red);
         let d = t.icons().dirs;
-        // 48 comes before 256; hicolor before other themes
+        // 256 comes before 48 (bigger is sharper in the window)
         assert_eq!(
             find_icon_file(&d, "app"),
-            Some(t.at("/usr/share/icons/hicolor/48x48/apps/app.png"))
+            Some(t.at("/usr/share/icons/hicolor/256x256/apps/app.png"))
         );
-        // 64 is the best size; ~/.local comes before /usr
-        t.put("/usr/share/icons/Papirus/64x64/apps/app.png", &red);
+        t.put("/usr/share/icons/Adwaita/48x48/apps/old.png", &red);
+        t.put("/usr/share/icons/hicolor/48x48/apps/old.png", &red);
+        // hicolor before other themes
         assert_eq!(
-            find_icon_file(&d, "app"),
-            Some(t.at("/usr/share/icons/Papirus/64x64/apps/app.png"))
+            find_icon_file(&d, "old"),
+            Some(t.at("/usr/share/icons/hicolor/48x48/apps/old.png"))
         );
-        t.put("~/.local/share/icons/hicolor/64x64/apps/app.png", &red);
+        // 128 is the best size; ~/.local comes before /usr
+        t.put("/usr/share/icons/Papirus/128x128/apps/app.png", &red);
         assert_eq!(
             find_icon_file(&d, "app"),
-            Some(t.at("~/.local/share/icons/hicolor/64x64/apps/app.png"))
+            Some(t.at("/usr/share/icons/Papirus/128x128/apps/app.png"))
+        );
+        t.put("~/.local/share/icons/hicolor/128x128/apps/app.png", &red);
+        assert_eq!(
+            find_icon_file(&d, "app"),
+            Some(t.at("~/.local/share/icons/hicolor/128x128/apps/app.png"))
         );
         // pixmaps (png, xpm, svg) before scalable SVGs; PNG sizes before pixmaps
         t.put("/usr/share/icons/hicolor/scalable/apps/tool.svg", SVG);
@@ -595,10 +604,10 @@ mod tests {
         let img = icons.image("spotify").unwrap();
         assert_eq!(img.dimensions(), (128, 128));
         assert_eq!(img.get_pixel(5, 5).0, [30, 215, 96, 255]);
-        // a flatpak through its StartupWMClass, to an SVG drawn at 64x64
+        // a flatpak through its StartupWMClass, to an SVG drawn at 128x128
         let svg = icons.image("Firefox").unwrap();
-        assert_eq!(svg.dimensions(), (64, 64));
-        assert_eq!(svg.get_pixel(32, 32).0, [255, 0, 0, 255]);
+        assert_eq!(svg.dimensions(), (128, 128));
+        assert_eq!(svg.get_pixel(64, 64).0, [255, 0, 0, 255]);
         // an icon name straight from the stream
         t.put(
             "/usr/share/pixmaps/vlc.png",
@@ -618,8 +627,9 @@ mod tests {
     fn svg_keeps_its_aspect() {
         let wide = br##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="16"><rect width="32" height="16" fill="#00f"/></svg>"##;
         let img = render_svg(wide).unwrap();
-        assert_eq!(img.get_pixel(32, 32).0, [0, 0, 255, 255]);
-        assert_eq!(img.get_pixel(32, 5).0[3], 0); // see-through above
+        assert_eq!(img.dimensions(), (128, 128));
+        assert_eq!(img.get_pixel(64, 64).0, [0, 0, 255, 255]);
+        assert_eq!(img.get_pixel(64, 10).0[3], 0); // see-through above
         assert!(render_svg(b"<nope").is_none());
     }
 }

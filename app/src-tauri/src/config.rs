@@ -244,6 +244,8 @@ pub struct Config {
     pub check_updates: bool,
     /// Send song covers to the console (new in this app; the Python app ignores the key).
     pub show_covers: bool,
+    /// Show the volume at the top of the screen when the console changes one (new in this app).
+    pub volume_overlay: bool,
 
     /// Where it's saved; None = never saved (as in tests).
     #[serde(skip)]
@@ -272,6 +274,7 @@ impl Default for Config {
             poll_interval: 0.3,
             check_updates: true,
             show_covers: true,
+            volume_overlay: true,
             path: None,
         }
     }
@@ -457,6 +460,7 @@ impl Config {
             "poll_interval" => set(&mut self.poll_interval, v.as_f64()),
             "check_updates" => set(&mut self.check_updates, flag(v)),
             "show_covers" => set(&mut self.show_covers, flag(v)),
+            "volume_overlay" => set(&mut self.volume_overlay, flag(v)),
             _ => true,
         }
     }
@@ -724,10 +728,11 @@ mod tests {
     const PY_BROKEN_IN: &str = include_str!("../tests/fixtures/python_config_broken_in.json");
     const PY_BROKEN_SAVED: &str = include_str!("../tests/fixtures/python_config_broken_saved.json");
 
-    /// The Python app's output with the one key it drops and this app keeps, `show_covers`.
+    /// The Python app's output with the keys it drops and this app keeps, `show_covers` (here
+    /// `value`) and `volume_overlay` (true).
     fn with_show_covers(python: &str, value: bool) -> String {
         let body = python.strip_suffix("\n}").expect("ends with }");
-        format!("{body},\n  \"show_covers\": {value}\n}}")
+        format!("{body},\n  \"show_covers\": {value},\n  \"volume_overlay\": true\n}}")
     }
 
     fn load_text(text: &str) -> (tempfile::TempDir, PathBuf, Config) {

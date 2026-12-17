@@ -537,6 +537,14 @@
       />
       Show what's playing (song, artist and cover) on the console's main screen
     </label>
+    <label class="opt">
+      <input
+        type="checkbox"
+        checked={cfg.volume_overlay}
+        onchange={(e) => api.setConfig("volume_overlay", (e.currentTarget as HTMLInputElement).checked)}
+      />
+      Show the volume at the top of the screen when I change it on the console
+    </label>
   </section>
 </div>
 

@@ -195,6 +195,22 @@ pub struct FaderState {
     pub cover: Option<String>,
 }
 
+/// What the volume overlay on the PC's screen shows after the console changed a volume or a
+/// mute (a fader moved by hand, the knob, a mute button); never for changes made on the PC.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Overlay {
+    pub name: String,
+    /// The app whose icon it shows, or "master".
+    pub icon_key: Option<String>,
+    /// The window has that app's icon (else it shows a letter in `color`).
+    pub has_icon: bool,
+    /// "RRGGBB"
+    pub color: String,
+    /// 0-100
+    pub volume: i64,
+    pub muted: bool,
+}
+
 /// One position on a page: what the settings say it is, and what it controls right now.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FaderView {
@@ -278,6 +294,8 @@ pub struct Controller {
     now_art_sent: Option<Option<String>>,
     /// Covers on the fader screens too (`ART`). Off: they show icons.
     pub fader_covers: bool,
+    /// What the volume overlay should show now (the console changed something).
+    overlay: Option<Overlay>,
     pub mode: String,
     pub console_version: Option<String>,
     icon_jobs: HashSet<String>,
@@ -332,6 +350,7 @@ impl Controller {
             now_sent: None,
             now_art_sent: None,
             fader_covers: false,
+            overlay: None,
             mode: "pc".into(),
             console_version: None,
             icon_jobs: HashSet::new(),
@@ -428,6 +447,61 @@ impl Controller {
     /// True once after the console said something the status line shows (HELLO, MODE, RESTART).
     pub fn take_status_changed(&mut self) -> bool {
         std::mem::take(&mut self.status_changed)
+    }
+
+    /// What the volume overlay should show, once after the console changed a volume or a mute.
+    pub fn take_overlay(&mut self) -> Option<Overlay> {
+        self.overlay.take()
+    }
+
+    /// The overlay for what fader `i` (0-3) controls, as it is now (at `volume` if given: a
+    /// hand move isn't in the faders' state until the next read).
+    fn overlay_fader(&mut self, i: usize, volume: Option<i64>) {
+        let Some(r) = self.visible().get(i).cloned().flatten() else {
+            return;
+        };
+        if r.idle() {
+            return;
+        }
+        if r.keys.iter().all(|k| k == MASTER) {
+            self.overlay_master();
+            return;
+        }
+        let has_icon = r
+            .icon_key
+            .as_deref()
+            .is_some_and(|k| self.icons.get(k).is_some());
+        self.overlay = Some(Overlay {
+            name: r.name.clone(),
+            icon_key: r.icon_key.clone(),
+            has_icon,
+            color: format!("{:06X}", self.color_of(&r)),
+            volume: volume
+                .unwrap_or_else(|| py::round(r.volume * 100.0))
+                .clamp(0, 100),
+            muted: r.muted,
+        });
+    }
+
+    /// The overlay for the master volume, as it is now.
+    fn overlay_master(&mut self) {
+        let Some(m) = self.sessions.get(MASTER) else {
+            return;
+        };
+        let color = self
+            .config
+            .colors
+            .get(MASTER)
+            .and_then(|c| py::hex24(c.trim_start_matches('#')))
+            .unwrap_or(MASTER_COLOR);
+        self.overlay = Some(Overlay {
+            name: "Master volume".into(),
+            icon_key: Some(MASTER.into()),
+            has_icon: false,
+            color: format!("{color:06X}"),
+            volume: py::round(m.volume * 100.0).clamp(0, 100),
+            muted: m.muted,
+        });
     }
 
     // ------------------------------------------------------------ PC side
@@ -889,6 +963,9 @@ impl Controller {
         // knob "master": turn = master volume, press + turn = pages; "pages": the other way round
         if (self.config.knob == "master") != pressed {
             self.turn_master(clicks);
+            if clicks != 0 {
+                self.overlay_master();
+            }
         } else {
             self.turn_page(clicks);
         }
@@ -975,7 +1052,10 @@ impl Controller {
             "FADER" => self.fader(msg.int_arg(0, 0), msg.int_arg(1, 0)),
             "ENC" => self.knob(msg.int_arg(0, 0), false),
             "ENCP" => self.knob(msg.int_arg(0, 0), true),
-            "ENCBTN" => self.toggle_mute(&[MASTER.to_string()]),
+            "ENCBTN" => {
+                self.toggle_mute(&[MASTER.to_string()]);
+                self.overlay_master();
+            }
             "BTN" => {
                 if msg.int_arg(1, 0) == 1 {
                     self.button(msg.int_arg(0, 0));
@@ -1081,6 +1161,7 @@ impl Controller {
             }
         }
         self.apply_volume(&r.keys, value as f64 / 100.0);
+        self.overlay_fader(i, Some(value));
     }
 
     /// The fader was dragged in the settings window: set the volume (the motor fader follows).
@@ -1149,6 +1230,7 @@ impl Controller {
         if (1..=N as i64).contains(&n) {
             if let Some(r) = &self.visible()[n as usize - 1] {
                 self.toggle_mute(&r.keys);
+                self.overlay_fader(n as usize - 1, None);
             }
             return;
         }
@@ -1159,7 +1241,10 @@ impl Controller {
             .cloned()
             .unwrap_or_default();
         match action.as_str() {
-            "mute_master" => self.toggle_mute(&[MASTER.to_string()]),
+            "mute_master" => {
+                self.toggle_mute(&[MASTER.to_string()]);
+                self.overlay_master();
+            }
             "page_next" => self.turn_page(1),
             "page_previous" => self.turn_page(-1),
             "" => {}
@@ -1482,6 +1567,60 @@ mod tests {
         assert!(approx(fake.get("spotify.exe").volume, 0.25));
         c.refresh();
         assert!(sent.kind("VOL").is_empty());
+    }
+
+    #[test]
+    fn the_overlay_follows_what_the_console_changes() {
+        let T { mut c, fake, .. } = make();
+        let info = IconInfo::from_rgb("spotify.exe", &[30, 215, 96].repeat(64 * 64), None).unwrap();
+        c.icons.insert("spotify.exe", Some(info));
+        c.refresh();
+        assert_eq!(c.take_overlay(), None);
+        // a fader moved by hand: its app, at the new level
+        c.handle_line("FADER 2 25");
+        let o = c.take_overlay().unwrap();
+        assert_eq!(
+            (
+                o.name.as_str(),
+                o.icon_key.as_deref(),
+                o.has_icon,
+                o.volume,
+                o.muted
+            ),
+            ("Spotify", Some("spotify.exe"), true, 25, false)
+        );
+        assert_eq!(o.color.len(), 6);
+        assert_eq!(c.take_overlay(), None); // once
+                                            // its mute button
+        c.handle_line("BTN 2 1");
+        let o = c.take_overlay().unwrap();
+        assert!(o.muted && fake.get("spotify.exe").muted);
+        c.handle_line("BTN 2 0"); // let go: nothing
+        assert_eq!(c.take_overlay(), None);
+        // an app without an icon: a letter in its colour
+        c.handle_line("FADER 3 40");
+        let o = c.take_overlay().unwrap();
+        assert_eq!((o.name.as_str(), o.has_icon), ("Discord", false));
+        // the master fader and the knob: the master volume
+        c.handle_line("FADER 1 60");
+        let o = c.take_overlay().unwrap();
+        assert_eq!(
+            (o.name.as_str(), o.icon_key.as_deref(), o.volume),
+            ("Master volume", Some(MASTER), 60)
+        );
+        assert_eq!(o.color, format!("{MASTER_COLOR:06X}"));
+        c.handle_line("ENC 2");
+        assert_eq!(c.take_overlay().unwrap().volume, 64);
+        c.handle_line("ENCBTN");
+        assert!(c.take_overlay().unwrap().muted);
+        // pages (press and turn) aren't volumes
+        c.handle_line("ENCP 1");
+        assert_eq!(c.take_overlay(), None);
+        // nor is anything done on the PC
+        c.set_from_window(0, 1, 70);
+        c.set_master(30);
+        c.toggle_mute(&["discord.exe".into()]);
+        assert_eq!(c.take_overlay(), None);
     }
 
     #[test]
