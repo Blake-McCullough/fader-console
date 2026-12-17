@@ -59,10 +59,10 @@
     <label>
       <input
         type="checkbox"
-        checked={snap.config.show_screens}
-        onchange={(e) => api.setConfig("show_screens", (e.currentTarget as HTMLInputElement).checked)}
+        checked={snap.config.live_screens}
+        onchange={(e) => api.setConfig("live_screens", (e.currentTarget as HTMLInputElement).checked)}
       />
-      <span>Show the console's screens live (USB)</span>
+      <span>Show the console's own pixels (live, USB)</span>
     </label>
     <label>
       <input

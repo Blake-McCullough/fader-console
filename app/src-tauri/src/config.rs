@@ -246,6 +246,11 @@ pub struct Config {
     pub show_covers: bool,
     /// Show the volume at the top of the screen when the console changes one (new in this app).
     pub volume_overlay: bool,
+    /// The Faders page shows the console's screens as they are (USB): its real 80x160 pixels,
+    /// in place of the window's own sharp drawing of them. Off unless asked for (new in this app;
+    /// `show_screens`, the Python app's key for the same, is kept but no longer used, because it
+    /// was on for everyone).
+    pub live_screens: bool,
 
     /// Where it's saved; None = never saved (as in tests).
     #[serde(skip)]
@@ -275,6 +280,7 @@ impl Default for Config {
             check_updates: true,
             show_covers: true,
             volume_overlay: true,
+            live_screens: false,
             path: None,
         }
     }
@@ -461,6 +467,7 @@ impl Config {
             "check_updates" => set(&mut self.check_updates, flag(v)),
             "show_covers" => set(&mut self.show_covers, flag(v)),
             "volume_overlay" => set(&mut self.volume_overlay, flag(v)),
+            "live_screens" => set(&mut self.live_screens, flag(v)),
             _ => true,
         }
     }
@@ -728,11 +735,13 @@ mod tests {
     const PY_BROKEN_IN: &str = include_str!("../tests/fixtures/python_config_broken_in.json");
     const PY_BROKEN_SAVED: &str = include_str!("../tests/fixtures/python_config_broken_saved.json");
 
-    /// The Python app's output with the keys it drops and this app keeps, `show_covers` (here
-    /// `value`) and `volume_overlay` (true).
+    /// The Python app's output with the keys it drops and this app keeps: `show_covers` (here
+    /// `value`), `volume_overlay` (true) and `live_screens` (false).
     fn with_show_covers(python: &str, value: bool) -> String {
         let body = python.strip_suffix("\n}").expect("ends with }");
-        format!("{body},\n  \"show_covers\": {value},\n  \"volume_overlay\": true\n}}")
+        format!(
+            "{body},\n  \"show_covers\": {value},\n  \"volume_overlay\": true,\n  \"live_screens\": false\n}}"
+        )
     }
 
     fn load_text(text: &str) -> (tempfile::TempDir, PathBuf, Config) {

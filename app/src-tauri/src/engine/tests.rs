@@ -870,7 +870,8 @@ async fn audio_is_read_with_or_without_a_console() {
 
 #[tokio::test(start_paused = true)]
 async fn previews_stream_only_over_usb_while_the_faders_page_is_shown() {
-    let mut h = start(|_, w| {
+    let mut h = start(|c, w| {
+        c.live_screens = true;
         w.usb = Some("COM5".into());
         w.ble = Some("AA:BB:CC:DD:EE:FF".into());
     });
@@ -899,16 +900,17 @@ async fn previews_stream_only_over_usb_while_the_faders_page_is_shown() {
             data: base64::engine::general_purpose::STANDARD.encode([0x00, 0xF8].repeat(3)),
         }
     );
-    // show_screens off stops them
+    // live_screens off stops them
     h.call(Command::SetConfig {
-        key: "show_screens".into(),
+        key: "live_screens".into(),
         value: json!(false),
     })
     .await
     .unwrap();
     assert_eq!(previews(usb.drain()), ["PREVIEW 0"]);
+    assert_eq!(h.saved()["live_screens"], json!(false));
     h.call(Command::SetConfig {
-        key: "show_screens".into(),
+        key: "live_screens".into(),
         value: json!(true),
     })
     .await
@@ -964,6 +966,20 @@ async fn previews_stream_only_over_usb_while_the_faders_page_is_shown() {
         "{lines:?}"
     );
     assert!(lines.contains(&"PREVIEW 1".to_string()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_window_draws_the_screens_itself_unless_live_ones_are_asked_for() {
+    // a settings file from before has show_screens on: that no longer means live pictures
+    let mut h = start(|c, w| {
+        c.show_screens = true;
+        w.usb = Some("COM5".into());
+    });
+    let mut usb = h.link().await;
+    usb.say("HELLO FaderConsole 0.4.3 4");
+    settle().await;
+    h.call(Command::SetPreview { on: true }).await.unwrap();
+    assert!(!usb.drain().iter().any(|l| l.starts_with("PREVIEW")));
 }
 
 #[tokio::test(start_paused = true)]

@@ -42,6 +42,7 @@ export function fakeConfig(): Config {
     knob: "master",
     knob_step: 2,
     show_screens: true,
+    live_screens: true,
     poll_interval: 0.3,
     check_updates: true,
     show_covers: true,

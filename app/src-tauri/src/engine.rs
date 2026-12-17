@@ -914,11 +914,11 @@ impl Engine {
         }
     }
 
-    /// Previews stream while the window is shown on the Faders page, `show_screens` is on and the
+    /// Previews stream while the window is shown on the Faders page, `live_screens` is on and the
     /// link is USB.
     fn update_preview(&mut self) {
         let usb = self.link.as_ref().is_some_and(|l| l.kind == LinkKind::Usb);
-        let want = self.ui_preview && self.window_shown && self.c.config.show_screens && usb;
+        let want = self.ui_preview && self.window_shown && self.c.config.live_screens && usb;
         if want != self.preview {
             self.preview = want;
             self.c.set_preview(want);
@@ -1464,7 +1464,7 @@ fn set_config(cfg: &mut Config, key: &str, value: &Value) -> Result<bool, String
         "poll_interval",
         "check_updates",
     ];
-    if !KEYS.contains(&key) && !matches!(key, "show_covers" | "volume_overlay") {
+    if !KEYS.contains(&key) && !matches!(key, "show_covers" | "volume_overlay" | "live_screens") {
         return Err(format!("no setting {key:?}"));
     }
     match key {

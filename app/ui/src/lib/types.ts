@@ -48,6 +48,8 @@ export interface Config {
   knob: "master" | "pages" | string;
   knob_step: number;
   show_screens: boolean;
+  /** The Faders page shows the console's screens as they are, not drawn by the window. */
+  live_screens: boolean;
   poll_interval: number;
   check_updates: boolean;
   show_covers: boolean;

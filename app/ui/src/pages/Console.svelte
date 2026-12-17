@@ -291,14 +291,27 @@
           by itself.
         </p>
       {/if}
-      {#if "encReverse" in cs}
-        <label class="opt">
-          <input type="checkbox" checked={cs.encReverse === "1"} onchange={(e) => toggled("encReverse", e)} />
-          Reverse the knob (if turning it clockwise turns the volume down)
-        </label>
-      {/if}
+      <label class="opt" class:off={!("encReverse" in cs)}>
+        <input
+          type="checkbox"
+          checked={cs.encReverse === "1"}
+          disabled={!("encReverse" in cs)}
+          onchange={(e) => toggled("encReverse", e)}
+        />
+        Reverse the knob (if turning it clockwise turns the volume down)
+      </label>
       {#if !("faderReverse" in cs) || !("encReverse" in cs)}
-        <p class="hint">Update the console's firmware to reverse the sliders and the knob from here.</p>
+        <div class="old-firmware" role="status">
+          <p>
+            The console's firmware ({snap.console_version ?? "?"}) is too old for
+            {"faderReverse" in cs ? "reversing the knob" : "reversing the sliders and the knob"}. It
+            updates itself every few hours; to update it now:
+          </p>
+          <button type="button" class="raised primary" onclick={() => api.checkConsoleUpdates()}
+            >Update the console now</button
+          >
+          {#if info.update}<span class="small">{info.update}</span>{/if}
+        </div>
       {/if}
       <div class="form">
         <label for="cs-enc">Knob steps per click</label>
@@ -676,6 +689,28 @@
   .group-label {
     font-size: 14px;
     margin-right: 6px;
+  }
+
+  .opt.off {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  .old-firmware {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    padding: 12px 14px;
+    border-radius: 10px;
+    background: var(--raised);
+    border: 1px solid var(--raised-border);
+  }
+
+  .old-firmware p {
+    flex-basis: 100%;
+    margin: 0;
+    font-size: 13px;
   }
 
 

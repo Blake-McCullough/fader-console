@@ -187,6 +187,21 @@ test("console settings and smart home fill from the engine and send SET", async 
   expect(token).toHaveValue("");
 });
 
+test("old firmware: the knob setting says so and offers the update", async () => {
+  const snap = fakeSnapshot();
+  delete snap.console_settings.encReverse;
+  snap.console_version = "0.4.2";
+  const engine = pretendEngine(snap);
+  render(App);
+  await settle();
+  await openPage("Console");
+  expect(screen.getByLabelText(/Reverse the knob/)).toBeDisabled();
+  expect(screen.getByText(/firmware \(0\.4\.2\) is too old for reversing the knob/)).toBeInTheDocument();
+  await fireEvent.click(screen.getByRole("button", { name: "Update the console now" }));
+  await settle();
+  expect(engine.sent("check_console_updates")).toHaveLength(1);
+});
+
 test("sliders wired the other way round, the console's Wi-Fi and its updates", async () => {
   const engine = pretendEngine();
   render(App);
