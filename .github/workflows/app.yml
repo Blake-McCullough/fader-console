@@ -239,9 +239,13 @@ jobs:
           $exe = "$dir\FaderConsole.exe"
           $log = "$env:APPDATA\FaderConsole\fader-console.log"
           Remove-Item $log -ErrorAction SilentlyContinue
-          # the default tasks (start at log-in) and the updater's arguments
-          $p = Start-Process -Wait -PassThru -FilePath .\FaderConsole-Setup-x64.exe -ArgumentList `
+          # the default tasks (start at log-in) and the updater's arguments. Wait for setup
+          # itself only: Start-Process -Wait also waits for everything it started, and a silent
+          # install leaves the app running in the tray
+          $p = Start-Process -PassThru -FilePath .\FaderConsole-Setup-x64.exe -ArgumentList `
             '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CLOSEAPPLICATIONS', "/DIR=`"$dir`"", "/LOG=`"$env:RUNNER_TEMP\setup.log`""
+          $null = $p.Handle   # keeps the exit code readable once it has exited
+          if (-not $p.WaitForExit(120000)) { Write-Error "setup still running after 2 minutes"; exit 1 }
           Get-Content "$env:RUNNER_TEMP\setup.log" | Select-Object -Last 15
           if ($p.ExitCode -ne 0) { Write-Error "setup exit code $($p.ExitCode)"; exit 1 }
           if (-not (Test-Path $exe)) { Write-Error "no $exe"; exit 1 }
