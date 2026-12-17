@@ -325,6 +325,8 @@ fn vars(list: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
         .collect()
 }
 
+// AppImages only exist on Linux, and these are Unix paths (not absolute on Windows)
+#[cfg(unix)]
 #[test]
 fn the_callers_folder_with_and_without_fuse() {
     let os = |s: &str| Some(std::ffi::OsString::from(s));
