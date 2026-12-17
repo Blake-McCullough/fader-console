@@ -1,0 +1,6 @@
+# The toolchain CI and local builds use (clippy grows new lints with each release, and CI
+# fails on any warning). Raise it on purpose, together with rust-version in Cargo.toml and
+# the toolchain in .github/workflows/app.yml.
+[toolchain]
+channel = "1.97.0"
+components = ["rustfmt", "clippy"]

@@ -50,8 +50,10 @@ pub fn rgb_to_rgb565(rgb: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     Some(
-        rgb.chunks_exact(3)
-            .flat_map(|p| rgb565(p[0], p[1], p[2]).to_le_bytes())
+        rgb.as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|&[r, g, b]| rgb565(r, g, b).to_le_bytes())
             .collect(),
     )
 }
@@ -441,9 +443,11 @@ mod tests {
             let got = to_rgb565(&img);
             // the biggest difference per colour channel, to say how far off a mismatch is
             let channels = |d: &[u8]| -> Vec<[i32; 3]> {
-                d.chunks(2)
-                    .map(|p| {
-                        let v = u16::from_le_bytes([p[0], p[1]]) as i32;
+                d.as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&p| {
+                        let v = u16::from_le_bytes(p) as i32;
                         [v >> 11, (v >> 5) & 0x3F, v & 0x1F]
                     })
                     .collect()

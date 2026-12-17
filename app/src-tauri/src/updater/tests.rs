@@ -326,6 +326,23 @@ fn vars(list: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
 }
 
 #[test]
+fn the_callers_folder_with_and_without_fuse() {
+    let os = |s: &str| Some(std::ffi::OsString::from(s));
+    // mounted: the runtime says OWD
+    assert_eq!(
+        callers_folder_from(os("/home/sam"), os("/home/sam")),
+        Some(PathBuf::from("/home/sam"))
+    );
+    // extracted (no FUSE, APPIMAGE_EXTRACT_AND_RUN=1): no OWD, PWD is still the caller's
+    assert_eq!(
+        callers_folder_from(None, os("/home/sam/build")),
+        Some(PathBuf::from("/home/sam/build"))
+    );
+    assert_eq!(callers_folder_from(os(""), os("relative")), None);
+    assert_eq!(callers_folder_from(None, None), None);
+}
+
+#[test]
 fn the_new_copy_starts_without_the_appimages_or_pyinstallers_paths() {
     let out = cleaned(&vars(&[
         ("HOME", "/home/sam"),

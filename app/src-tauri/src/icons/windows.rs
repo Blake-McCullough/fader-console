@@ -63,7 +63,7 @@ pub fn exe_icon(path: &str) -> Option<RgbaImage> {
 
     let mut img = RgbaImage::new(SIZE as u32, SIZE as u32);
     let mut any = false;
-    for (px, p) in img.pixels_mut().zip(bgrx.chunks_exact(4)) {
+    for (px, p) in img.pixels_mut().zip(bgrx.as_chunks::<4>().0) {
         *px = image::Rgba([p[2], p[1], p[0], 255]);
         any |= p[0] != 0 || p[1] != 0 || p[2] != 0;
     }

@@ -136,12 +136,25 @@ pub fn appimage() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// The folder an AppImage was started from (`$OWD`; its own process starts in the AppImage).
+/// The folder an AppImage was started from (its own process starts inside the AppImage).
 pub fn callers_folder() -> Option<PathBuf> {
     appimage()?;
-    std::env::var_os("OWD")
-        .filter(|v| !v.is_empty())
+    callers_folder_from(std::env::var_os("OWD"), std::env::var_os("PWD"))
+}
+
+/// `$OWD`, which the AppImage runtime sets when it mounts the image; else `$PWD`, still the
+/// caller's folder when the runtime extracts the image instead (no FUSE, or
+/// `APPIMAGE_EXTRACT_AND_RUN=1`): that sets no `OWD`, and the AppImage's launcher changes the
+/// folder without changing `PWD`.
+pub fn callers_folder_from(
+    owd: Option<std::ffi::OsString>,
+    pwd: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    [owd, pwd]
+        .into_iter()
+        .flatten()
         .map(PathBuf::from)
+        .find(|p| p.is_absolute())
 }
 
 /// Only release builds replace themselves, and on Linux only the AppImage (a distro package or

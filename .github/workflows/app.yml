@@ -46,8 +46,11 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: app/ui/package-lock.json
-      - uses: dtolnay/rust-toolchain@stable
+      # the same toolchain as app/src-tauri/rust-toolchain.toml: a newer clippy brings new
+      # lints, and every warning fails the build
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: 1.97.0
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
@@ -90,7 +93,12 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: app/ui/package-lock.json
-      - uses: dtolnay/rust-toolchain@stable
+      # the same toolchain as app/src-tauri/rust-toolchain.toml: a newer clippy brings new
+      # lints, and every warning fails the build
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.97.0
+          components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: app/src-tauri
@@ -145,7 +153,12 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: app/ui/package-lock.json
-      - uses: dtolnay/rust-toolchain@stable
+      # the same toolchain as app/src-tauri/rust-toolchain.toml: a newer clippy brings new
+      # lints, and every warning fails the build
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.97.0
+          components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: app/src-tauri
@@ -169,6 +182,11 @@ jobs:
           # the app itself (FaderConsole.exe, one file); the Inno Setup installer is made below
           npx --prefix ../ui tauri build --no-bundle --config "{\"version\":\"$BASE_VERSION\"}" -- --locked
           mkdir -p "$GITHUB_WORKSPACE/out"
+          # tauri.windows.conf.json names the exe FaderConsole.exe (mainBinaryName); if this
+          # CLI left cargo's own name, rename it so the installer and updates find it
+          if [ ! -f target/release/FaderConsole.exe ]; then
+            cp target/release/fader-console.exe target/release/FaderConsole.exe
+          fi
           cp target/release/FaderConsole.exe "$GITHUB_WORKSPACE/out/"
 
       - name: Smoke test
