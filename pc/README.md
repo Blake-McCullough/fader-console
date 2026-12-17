@@ -1,3 +1,5 @@
+> **Replaced:** from 0.4.0 the releases ship the Rust app in [`app/`](../app). This Python app shipped up to 0.3.0; an installed copy updates to the new app by itself.
+
 # PC app (Windows and Linux)
 
 Puts your PC's volume on the console. It runs in the background with an icon in the system tray, and has a settings window where you choose what each fader controls. Moving a fader changes the volume, and changing a volume on the PC moves the fader.

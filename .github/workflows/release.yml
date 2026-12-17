@@ -46,10 +46,11 @@ jobs:
     with:
       release: true
 
+  # the PC app: the Rust + Tauri app in app/ (from 0.4.0; pc.yml built the Python app before)
   pc:
     needs: version
     if: needs.version.outputs.publish == 'yes'
-    uses: ./.github/workflows/pc.yml
+    uses: ./.github/workflows/app.yml
     with:
       release: true
 

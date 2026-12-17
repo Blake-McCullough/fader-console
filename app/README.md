@@ -1,10 +1,10 @@
-# PC app, Rust + Tauri version (in progress)
+# PC app (Rust + Tauri)
 
-The next version of the PC app: a Rust core with a web front end, built with Tauri 2. It will
-replace the Python app in [`pc/`](../pc) once it does everything that one does. Until then the
-releases still ship the Python app, and the builds from this folder are test downloads only.
-[`PARITY.md`](PARITY.md) says where it stands against the spec's parity checklist and what is
-still to try on Windows and with a real console.
+The PC app: a Rust core with a web front end, built with Tauri 2. The releases ship it from
+0.4.0; it replaced the Python app in [`pc/`](../pc), which shipped up to 0.3.0. An installed
+Python app updates to this one by itself and keeps its settings.
+[`PARITY.md`](PARITY.md) says how it was checked against the Python app and what is still to
+try on Windows and with a real console.
 
 | Folder | Contents |
 |---|---|
