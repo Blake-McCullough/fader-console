@@ -21,6 +21,7 @@ struct Fader {
   bool invMotor = false;
   int calMin = 80, calMax = 4015;
   float pos = 0, vel = 0;
+  float slow = 0;              // pos smoothed over ~50 ms: what a hand move is judged on
   enum State { FREE, MOVING, SETTLING, PARKING, BRAKING } state = FREE;
   float target = 0, sp = 0, spVel = 0;
   int targetPct = 0, parkDir = 0;
@@ -163,7 +164,7 @@ static void runCalibration() {
   if (all) saveCal(); else loadCal();
   powered = any;
   for (int i = 0; i < NUM_FADERS; i++) {
-    F[i].pos = readRaw(F[i]);
+    F[i].pos = F[i].slow = readRaw(F[i]);
     for (float &h : F[i].hist) h = F[i].pos;
     F[i].reported = toPct(F[i], F[i].pos);
   }
@@ -219,12 +220,14 @@ static void finishMove(int idx) {
   f.state = Fader::BRAKING;
   f.t0 = millis();
   brake(idx);
+  f.slow = f.pos;
   f.reported = toPct(f, f.pos);
 }
 
 static void control(int idx, float dt) {
   Fader &f = F[idx];
   f.pos += 0.4f * (readRaw(f) - f.pos);
+  f.slow += 0.02f * (f.pos - f.slow);
   float old = f.hist[(f.hi + 6) & 15];
   f.hist[f.hi] = f.pos;
   f.hi = (f.hi + 1) & 15;
@@ -235,9 +238,12 @@ static void control(int idx, float dt) {
   switch (f.state) {
     case Fader::FREE: {
       release(idx);
-      int p = f.pctNow;
-      float exact = (f.pos - f.calMin) * 100.0f / span(f);
-      if (f.reported < 0 || (p != f.reported && fabsf(exact - f.reported) > 0.7f)) {
+      // Judged on the smoothed reading and only past a full 1 %, so noise on the wiper doesn't
+      // count as a hand move (it would flicker the volume, and the console doesn't drive a
+      // fader for 1.2 s after a hand move, so the motor would never move it)
+      float exact = (f.slow - f.calMin) * 100.0f / span(f);
+      int p = constrain((int)lroundf(exact), 0, 100);
+      if (f.reported < 0 || (p != f.reported && fabsf(exact - f.reported) > 1.0f)) {
         f.reported = p;
         f.lastHandMs = now;
         HandMove ev{(uint8_t)idx, (uint8_t)p};
@@ -349,7 +355,7 @@ void begin() {
     analogSetPinAttenuation(F[i].wiperPin, ADC_11db);
     ledcAttach(F[i].pwmPin, 20000, 8);
     ledcWrite(F[i].pwmPin, 0);
-    F[i].pos = readRaw(F[i]);
+    F[i].pos = F[i].slow = readRaw(F[i]);
     F[i].pctNow = toPct(F[i], F[i].pos);
   }
   setStandby(true);
