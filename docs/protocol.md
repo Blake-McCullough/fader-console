@@ -48,7 +48,7 @@ Icon ids: 1–24 characters, letters, digits, `-` or `_`.
 | `PONG` | Reply to `PING`. |
 | `SENDALL` | The console has none of the channels, page, master or what's playing any more (it cleared them after 10 s of silence, or it restarted while the PC stayed connected, as on the USB-serial port) and the PC carried on without a new `HELLO`: send everything again. |
 | `SET <key> <value>` | A setting's value (reply to `GETSET` or `SET`). |
-| `INFO <key> <value>` | Read-only state, with `GETSET`: `wifi` (network name or `-`), `ip`, `ha` (`online`, `offline` or `off`), `main` (main screen size, e.g. `240x320`), `update` (the last update check's result, e.g. `Up to date (0.4.1)`; also sent after `UPDATE`), `reset` (why the console last started: `power on`, `reset button`, `restarted itself`, `crash`, `task watchdog`, `power dip (brownout)`, ...), `uptime` (seconds since). |
+| `INFO <key> <value>` | Read-only state, with `GETSET`: `wifi` (network name or `-`), `ip`, `ha` (`online`, `offline` or `off`), `main` (main screen size, e.g. `240x320`), `update` (the last update check's result, e.g. `Up to date (0.4.1)`; also sent after `UPDATE`), `reset` (why the console last started: `power on`, `reset button`, `restarted itself`, `crash`, `task watchdog`, `power dip (brownout)`, ...), `uptime` (seconds since), `heap` (memory left: internal RAM free and its largest piece, PSRAM free; TLS for the update check needs internal RAM). |
 | `SETEND` | End of the `GETSET` reply. |
 | `RESTART` | The setting just changed needs a restart; the console restarts in about a second. |
 | `AREA <id> <hidden 0\|1> <name…>` | A Home Assistant area with lights. |

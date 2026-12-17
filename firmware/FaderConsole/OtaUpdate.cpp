@@ -8,6 +8,7 @@
 #include <HTTPUpdate.h>
 #include <NetworkClientSecure.h>
 #include <ArduinoJson.h>
+#include <esp_heap_caps.h>
 
 namespace OtaUpdate {
 
@@ -64,6 +65,13 @@ static bool fetch(const String &repo, String &latestOut, String &assetOut, Strin
   http.setUserAgent("fader-console/" FW_VERSION);
   http.addHeader("Accept", "application/vnd.github+json");
   int code = http.GET();
+  if (code < 0) {
+    // couldn't talk to GitHub at all: say why, and how much memory TLS had
+    statOut = "Can't reach GitHub (" + HTTPClient::errorToString(code) + ", " +
+              String(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024) + " KB free)";
+    http.end();
+    return false;
+  }
   if (code != 200) { statOut = "GitHub said " + String(code); http.end(); return false; }
 
   JsonDocument filter;
@@ -84,43 +92,10 @@ static bool fetch(const String &repo, String &latestOut, String &assetOut, Strin
   return true;
 }
 
-// The automatic checks run on a task of their own: talking to GitHub takes a few seconds, and the
-// console has to keep answering the PC (and moving the faders) meanwhile.
-static volatile bool bgRunning = false, bgDone = false;
-static bool bgFound = false;
-static String bgRepo, bgLatest, bgAsset, bgStat;      // only the task touches these while it runs
-
-static void checkTask(void *) {
-  bgFound = fetch(bgRepo, bgLatest, bgAsset, bgStat);
-  bgDone = true;
-  vTaskDelete(nullptr);
-}
-
-static void startBackgroundCheck() {
-  lastCheck = millis();
-  checkedOnce = true;
-  bgRepo = settings.updateRepo;
-  bgDone = false;
-  bgRunning = true;
-  if (xTaskCreatePinnedToCore(checkTask, "update-check", 16384, nullptr, 1, nullptr, 0) != pdPASS) {
-    bgRunning = false;
-    stat = "Can't check now";
-  }
-}
-
-// A finished background check: its result. True if it found a newer version.
-static bool takeBackgroundResult() {
-  bgRunning = false;
-  latest = bgLatest;
-  assetUrl = bgAsset;
-  stat = bgStat;
-  return bgFound;
-}
-
+// Runs on the main loop: a check takes a few seconds, well inside the 10 s the PC gives the link.
+// (0.4.3 ran it on a task of its own; that task's stack, out of internal RAM, left too little for
+// TLS.)
 bool checkNow(bool doInstall) {
-  // asked for (the menu, the PC app): wait for a check that's running, then ask again
-  for (uint32_t t0 = millis(); bgRunning && !bgDone && millis() - t0 < 20000;) delay(20);
-  if (bgRunning && bgDone) takeBackgroundResult();
   lastCheck = millis();
   checkedOnce = true;
   bool found = fetch(settings.updateRepo, latest, assetUrl, stat);
@@ -133,13 +108,7 @@ void loop(bool idle) {
   if (!wifiSince) wifiSince = millis();
   // first check 30 s after joining Wi-Fi, then every 6 hours
   bool due = (!checkedOnce && millis() - wifiSince > 30000) || (checkedOnce && millis() - lastCheck > 6UL * 3600 * 1000);
-  if (bgRunning) {
-    if (!bgDone) return;
-    pendingInstall = takeBackgroundResult() && settings.autoUpdate && !devBuild();
-  } else if (due) {
-    startBackgroundCheck();
-    return;
-  }
+  if (due) pendingInstall = checkNow(false) && settings.autoUpdate && !devBuild();
   if (pendingInstall && idle) { pendingInstall = false; install(); }
 }
 

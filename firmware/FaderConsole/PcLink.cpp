@@ -144,11 +144,12 @@ static void feed(LineBuf &lb, int c, Transport t) {
 
 void begin() {
   for (LineBuf *lb : {&lbUsb, &lbUart, &lbBle}) lb->buf = (char *)ps_malloc(LINK_LINE_MAX);
-  // The USB port drops what doesn't fit in its receive buffer while the loop is busy (a now-playing
-  // cover is ~21 KB in one line; the PC app paces big lines too), and blocks the loop in 256-byte
-  // steps when sending: room for both (internal RAM, shared with Wi-Fi and Bluetooth).
-  Serial.setRxBufferSize(32768);
-  Serial.setTxBufferSize(4096);
+  // The USB port drops what doesn't fit in its receive buffer while the loop is busy; the PC app
+  // sends big lines (a song cover is ~21 KB) in paced pieces, so 16 KB is plenty. These come out
+  // of internal RAM, which Wi-Fi, Bluetooth and TLS (the update check) need too: 0.4.3's 32 KB +
+  // 4 KB left too little for TLS ("GitHub said -1").
+  Serial.setRxBufferSize(16384);
+  Serial.setTxBufferSize(1024);
   Serial.begin(115200);                       // USB port of the ESP32-S3 (baud rate doesn't matter)
   Serial0.setRxBufferSize(16384);
   Serial0.begin(921600);                      // the board's USB-serial chip port

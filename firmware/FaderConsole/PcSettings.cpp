@@ -9,6 +9,7 @@
 #include "OtaUpdate.h"
 #include <WiFi.h>
 #include <esp_system.h>
+#include <esp_heap_caps.h>
 
 namespace PcSettings {
 
@@ -77,6 +78,10 @@ static void sendInfo() {
   PcLink::send("INFO update " + OtaUpdate::status());
   PcLink::send(String("INFO reset ") + resetReason());
   PcLink::send("INFO uptime " + String(millis() / 1000));
+  // memory left: internal RAM (Wi-Fi, Bluetooth and TLS need it) and the largest piece of it
+  PcLink::send("INFO heap " + String(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024) + " KB free, " +
+               String(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024) + " KB largest, " +
+               String(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024) + " KB PSRAM");
 }
 
 static bool flag(const String &v) { return v.toInt() != 0; }

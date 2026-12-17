@@ -998,9 +998,15 @@ impl Controller {
                     .insert(args[0].clone(), args[1..].join(" "));
             }
             "INFO" if !args.is_empty() => {
-                if args[0] == "reset" {
-                    // a crash or a power dip shows up in the log
-                    log::info!("the console last started from: {}", args[1..].join(" "));
+                // in the log: a crash or a power dip, the memory left, update checks that fail
+                let value = args[1..].join(" ");
+                match args[0].as_str() {
+                    "reset" => log::info!("the console last started from: {value}"),
+                    "heap" => log::info!("the console's memory: {value}"),
+                    "update" if self.console_info.get("update") != Some(&value) => {
+                        log::info!("the console's update check: {value}")
+                    }
+                    _ => {}
                 }
                 let old = self
                     .console_info
