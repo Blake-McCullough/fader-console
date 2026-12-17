@@ -40,6 +40,9 @@ class VolumeMode : public Mode {
   uint32_t lastActivity = 0;
   String asked;                               // icon ids already requested (comma list)
   bool masterKnown = false;                   // the PC sends MASTER: the main screen is the knob's dial
+  String npTitle, npArtist;                   // what the PC is playing (NOW), for the main screen
+  uint16_t *npArt = nullptr;                  // its cover (NOWART), up to 128x128, PSRAM
+  int npSize = 0;
   int masterVol = 0;
   bool masterMuted = false;
 
@@ -48,6 +51,8 @@ class VolumeMode : public Mode {
   void follow(int i);                         // move fader i to the PC's volume
   void handleIcon(const String &args);
   void handleArt(int n, const String &args);
+  void handleNowArt(const String &args);
+  void clearNowPlaying();
 };
 
 extern VolumeMode volumeMode;

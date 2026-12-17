@@ -25,6 +25,7 @@ struct Fader {
   enum State { FREE, MOVING, SETTLING, PARKING, BRAKING } state = FREE;
   float target = 0, sp = 0, spVel = 0;
   int targetPct = 0, parkDir = 0;
+  bool commanded = false;      // has been sent somewhere (targetPct is where it should be)
   unsigned long t0 = 0, stillSince = 0;
   int reported = -1;
   float hist[16] = {0};
@@ -41,6 +42,8 @@ struct Fader {
 static Fader F[NUM_FADERS];
 static QueueHandle_t cmdQueue, handQueue;
 static volatile bool powered = false, busyCal = false, wantCal = true;
+static volatile uint8_t revMask = 0;       // sliders wired the other way round
+static volatile bool revChanged = false;
 static uint8_t olatA = 0, olatB = 0;       // shadow of the direction chip outputs
 
 struct Cmd { uint8_t idx; uint8_t pct; };
@@ -86,8 +89,15 @@ static void brake(int idx) { setDir(idx, true, true); ledcWrite(F[idx].pwmPin, 2
 static void release(int idx) { drive(idx, 0); }
 
 static float span(Fader &f) { return max(1, f.calMax - f.calMin); }
-static int toPct(Fader &f, float counts) { return constrain((int)lroundf((counts - f.calMin) * 100.0f / span(f)), 0, 100); }
-static float toCounts(Fader &f, int pct) { return f.calMin + pct * span(f) / 100.0f; }
+// position as 0..100 % (not rounded, may go a little past the ends); 0 = bottom, also when the
+// slider is wired the other way round (its counts then go down as it goes up)
+static bool reversed(Fader &f) { return revMask & (1 << (&f - F)); }
+static float exactPct(Fader &f, float counts) {
+  float p = (counts - f.calMin) * 100.0f / span(f);
+  return reversed(f) ? 100.0f - p : p;
+}
+static int toPct(Fader &f, float counts) { return constrain((int)lroundf(exactPct(f, counts)), 0, 100); }
+static float toCounts(Fader &f, int pct) { return f.calMin + (reversed(f) ? 100 - pct : pct) * span(f) / 100.0f; }
 
 // ------------------------------- calibration -------------------------------------
 static int findEnd(int idx, int dir) {
@@ -178,6 +188,7 @@ static void startMove(int idx, int pct) {
   Fader &f = F[idx];
   pct = constrain(pct, 0, 100);
   f.targetPct = pct;
+  f.commanded = true;
   f.target = toCounts(f, pct);
   f.sp = f.pos;
   for (float &h : f.hist) h = f.pos;
@@ -241,7 +252,7 @@ static void control(int idx, float dt) {
       // Judged on the smoothed reading and only past a full 1 %, so noise on the wiper doesn't
       // count as a hand move (it would flicker the volume, and the console doesn't drive a
       // fader for 1.2 s after a hand move, so the motor would never move it)
-      float exact = (f.slow - f.calMin) * 100.0f / span(f);
+      float exact = exactPct(f, f.slow);
       int p = constrain((int)lroundf(exact), 0, 100);
       if (f.reported < 0 || (p != f.reported && fabsf(exact - f.reported) > 1.0f)) {
         f.reported = p;
@@ -254,7 +265,11 @@ static void control(int idx, float dt) {
     case Fader::MOVING:
       if (now - f.t0 > MOVE_TIMEOUT_MS) { finishMove(idx); break; }
       if (stepSetpoint(f, dt)) {
-        if (f.targetPct == 0 || f.targetPct == 100) { f.state = Fader::PARKING; f.parkDir = f.targetPct == 100 ? 1 : -1; f.t0 = now; }
+        if (f.targetPct == 0 || f.targetPct == 100) {   // push on into the end stop (the way the counts go)
+          f.state = Fader::PARKING;
+          f.parkDir = f.target > (f.calMin + f.calMax) / 2.0f ? 1 : -1;
+          f.t0 = now;
+        }
         else { f.state = Fader::SETTLING; f.t0 = now; f.stillSince = 0; f.tapUntil = f.pauseUntil = 0; f.tapDir = 0; }
       }
       track(idx);
@@ -316,6 +331,16 @@ static void task(void *) {
   for (;;) {
     if (wantCal) { wantCal = false; runCalibration(); lastUs = micros(); }
 
+    if (revChanged && !busyCal) {
+      // a slider now reads the other way round: what it reads now isn't a hand move, and a
+      // fader that was sent somewhere goes back to that level from the other end
+      revChanged = false;
+      for (int i = 0; i < NUM_FADERS; i++) {
+        F[i].reported = toPct(F[i], F[i].slow);
+        if (powered && F[i].commanded && F[i].state == Fader::FREE) startMove(i, F[i].targetPct);
+      }
+    }
+
     Cmd c;
     while (xQueueReceive(cmdQueue, &c, 0) == pdTRUE)
       if (c.idx < NUM_FADERS && powered && !busyCal) startMove(c.idx, c.pct);
@@ -360,6 +385,12 @@ void begin() {
   }
   setStandby(true);
   xTaskCreatePinnedToCore(task, "faders", 6144, nullptr, 5, nullptr, 1);
+}
+
+void setReverse(uint8_t mask) {
+  if ((mask & 0x0F) == revMask) return;
+  revMask = mask & 0x0F;
+  revChanged = true;            // the task puts each fader back where it should be
 }
 
 void moveTo(int idx, int pct) {

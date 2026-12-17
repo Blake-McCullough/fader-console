@@ -21,5 +21,6 @@ bool pollHandMove(HandMove &ev);
 uint32_t msSinceHandMove(int idx);
 
 void setLcdReset(bool active);     // the screens' reset line is on the same I/O chip
+void setReverse(uint8_t mask);     // bit n: fader n+1's slider reads the other way round (top = low)
 
 }  // namespace MotorFaders

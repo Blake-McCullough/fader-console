@@ -5,6 +5,8 @@
 #include "Leds.h"
 #include "Net.h"
 #include "HomeAssistant.h"
+#include "MotorFaders.h"
+#include "OtaUpdate.h"
 #include <WiFi.h>
 
 namespace PcSettings {
@@ -14,6 +16,8 @@ static bool preview = false;
 static uint32_t sentPushes[NUM_FADERS + 1];
 static uint32_t lastScreenSend[NUM_FADERS + 1];
 static uint32_t lastAnySend = 0;
+static bool updateWanted = false;              // UPDATE: check (and install) on the next loop
+static uint32_t wifiChangedAt = 0;             // Wi-Fi details changed: reconnect a moment later
 
 // ------------------------------- settings ---------------------------------------------
 
@@ -31,12 +35,15 @@ static String value(const String &key) {
   if (key == "haUrl") return settings.haUrl;
   if (key == "haToken") return settings.haToken.length() ? "1" : "0";     // never sent back, only whether it's set
   if (key == "hiddenAreas") return settings.hiddenAreas;
+  if (key == "faderReverse") return String(settings.faderReverse);
+  if (key == "wifiSsid") return settings.wifiSsid;
+  if (key == "wifiPass") return settings.wifiPass.length() ? "1" : "0";   // never sent back either
   return String();
 }
 
 static const char *const KEYS[] = {"backlight", "mainScreen", "mainInvert", "mainFlip", "faderInvert",
                                    "ledCount", "ledBrightness", "encSteps", "bluetooth", "autoUpdate",
-                                   "haUrl", "haToken", "hiddenAreas"};
+                                   "haUrl", "haToken", "hiddenAreas", "faderReverse", "wifiSsid", "wifiPass"};
 
 static void sendValue(const String &key) { PcLink::send("SET " + key + " " + value(key)); }
 
@@ -46,6 +53,7 @@ static void sendInfo() {
   String h = !ha.configured() ? "off" : ha.online() ? "online" : "offline";
   PcLink::send("INFO ha " + h);
   PcLink::send("INFO main " + String(Screens::MW) + "x" + String(Screens::MH));
+  PcLink::send("INFO update " + OtaUpdate::status());
 }
 
 static bool flag(const String &v) { return v.toInt() != 0; }
@@ -89,6 +97,13 @@ static void set(const String &key, String v) {
   } else if (key == "hiddenAreas") {
     settings.hiddenAreas = v;
     ha.refresh();
+  } else if (key == "faderReverse") {
+    settings.faderReverse = constrain(v.toInt(), 0, 15);
+    MotorFaders::setReverse(settings.faderReverse);
+  } else if (key == "wifiSsid" || key == "wifiPass") {
+    if (key == "wifiSsid") settings.wifiSsid = v;
+    else settings.wifiPass = v == "-" ? String() : v;  // "-" clears it (an open network)
+    wifiChangedAt = millis() | 1;                   // both usually come together: join once, after the second
   } else {
     known = false;
   }
@@ -199,6 +214,11 @@ bool handle(const String &line) {
     PcLink::send("AREAEND");
     return true;
   }
+  if (cmd == "UPDATE") {                          // check for new firmware now, and install it if there is
+    updateWanted = true;
+    PcLink::send("INFO update Checking for updates...");
+    return true;
+  }
   if (cmd == "PREVIEW") {
     preview = args.toInt() != 0 && PcLink::onUsb();
     for (int s = 0; s <= Screens::MAIN; s++) sentPushes[s] = Screens::pushCount(s) - 1;   // send every screen once
@@ -209,6 +229,16 @@ bool handle(const String &line) {
 
 void loop() {
   if (restartAt && (int32_t)(millis() - restartAt) >= 0) ESP.restart();
+  if (wifiChangedAt && millis() - wifiChangedAt > 1500) {
+    wifiChangedAt = 0;
+    Net::reconnect();
+  }
+  if (updateWanted) {
+    updateWanted = false;
+    bool found = OtaUpdate::checkNow(true);         // installs and restarts if there's a newer one
+    (void)found;
+    PcLink::send("INFO update " + OtaUpdate::status());
+  }
   previewLoop();
 }
 

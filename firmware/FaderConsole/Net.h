@@ -12,5 +12,6 @@ bool wifiConnected();
 bool setupNetworkActive();
 String ip();
 String setupNetworkName();
+void reconnect();                     // join the saved Wi-Fi again (after it was changed)
 String resolve(const String &host);   // "homeassistant.local" -> IP text (other names unchanged)
 }

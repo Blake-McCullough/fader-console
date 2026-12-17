@@ -193,7 +193,8 @@ static void ring(GFXcanvas16 &c, int cx, int cy, int r, int t, float frac, uint1
 }
 
 void drawMaster(const char *modeName, int pct, bool muted, const String &title, const String &subtitle,
-                const String &info, const Status &st) {
+                const String &info, const Status &st, const NowPlaying *np) {
+  const bool playing = np && np->any();
   if (mainLocked) return;
   GFXcanvas16 &c = Screens::canvas(Screens::MAIN);
   c.fillScreen(BLACK);
@@ -221,12 +222,31 @@ void drawMaster(const char *modeName, int pct, bool muted, const String &title, 
   const int cx = W / 2, cy = H * (big ? 56 : 58) / 100, r = big ? 106 : 76, t = big ? 18 : 14;
   uint16_t accent = rgb565(0x3DA5FF);
   ring(c, cx, cy, r, t, pct / 100.0f, DARK, muted ? GREY : accent);
-  if (muted) centred(c, big ? &FreeSansBold24pt7b : &FreeSansBold18pt7b, "MUTE", cy + (big ? 12 : 8), RED, 2 * r - t - 8);
-  else centred(c, big ? &FreeSansBold24pt7b : &FreeSansBold18pt7b, String(pct) + "%", cy + (big ? 12 : 8), WHITE, 2 * r - t - 8);
-  centred(c, L.info, "Master", cy + (big ? 46 : 30), MID, W - 12);
+  String level = muted ? String("MUTE") : String(pct) + "%";
+  if (playing && np->art && np->size > 0) {
+    // the cover inside the ring (shrunk to fit if it's bigger), the level in the ring's opening
+    const int fit = (int)((r - t / 2 - 4) * 1.414f) & ~1;
+    const int s = min(np->size, fit);
+    const int x0 = cx - s / 2, y0 = cy - s / 2;
+    if (s == np->size) c.drawRGBBitmap(x0, y0, np->art, s, s);
+    else
+      for (int y = 0; y < s; y++)
+        for (int x = 0; x < s; x++) c.drawPixel(x0 + x, y0 + y, np->art[(y * np->size / s) * np->size + x * np->size / s]);
+    centred(c, big ? &FreeSansBold12pt7b : &FreeSansBold9pt7b, level, cy + r - (big ? 4 : 2), muted ? RED : WHITE, r);
+  } else {
+    centred(c, big ? &FreeSansBold24pt7b : &FreeSansBold18pt7b, level, cy + (big ? 12 : 8), muted ? RED : WHITE, 2 * r - t - 8);
+    centred(c, L.info, "Master", cy + (big ? 46 : 30), MID, W - 12);
+  }
 
-  if (info.length()) centred(c, L.info, info, H - (big ? 60 : 28), MID, W - 12);
-  if (!st.motors) centred(c, L.info, "Motors off - plug in 12 V", H - (big ? 24 : 8), AMBER, W - 8);
+  if (playing) {
+    // the song and the artist where the connection line goes (the status dots show the link)
+    centred(c, big ? &FreeSansBold12pt7b : &FreeSansBold9pt7b, np->title, H - (big ? 58 : 28), WHITE, W - 12);
+    if (!st.motors) centred(c, L.info, "Motors off - plug in 12 V", H - (big ? 30 : 10), AMBER, W - 8);
+    else if (np->artist.length()) centred(c, L.info, np->artist, H - (big ? 30 : 10), MID, W - 12);
+  } else {
+    if (info.length()) centred(c, L.info, info, H - (big ? 60 : 28), MID, W - 12);
+    if (!st.motors) centred(c, L.info, "Motors off - plug in 12 V", H - (big ? 24 : 8), AMBER, W - 8);
+  }
   Screens::markDirty(Screens::MAIN);
 }
 

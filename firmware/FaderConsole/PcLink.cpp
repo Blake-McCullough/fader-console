@@ -10,7 +10,7 @@ namespace PcLink {
 
 enum Transport : uint8_t { LINK_NONE = 0, LINK_USB, LINK_UART, LINK_BLE };
 
-static const size_t LINK_LINE_MAX = 16384;      // big enough for an icon line (~11 KB)
+static const size_t LINK_LINE_MAX = 49152;      // big enough for a 128x128 NOWART line (~44 KB)
 struct LineBuf { char *buf = nullptr; size_t len = 0; bool overflow = false; };
 static LineBuf lbUsb, lbUart, lbBle;
 

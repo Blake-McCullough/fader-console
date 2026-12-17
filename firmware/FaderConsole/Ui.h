@@ -27,9 +27,19 @@ struct Status {
 void lockMain(bool locked);   // while a menu is open, modes can't draw over it
 void drawChannel(int idx, const Channel &ch);
 void drawMain(const char *modeName, const String &title, const String &subtitle, const String &info, const Status &st);
-// main screen as the master volume dial (the knob): a ring with the level, the page above it
+// what the PC is playing, for the main screen (NOW / NOWART)
+struct NowPlaying {
+  String title, artist;
+  const uint16_t *art = nullptr;   // size x size RGB565, or none
+  int size = 0;
+  bool any() const { return title.length() || art; }
+};
+
+// main screen as the master volume dial (the knob): a ring with the level, the page above it.
+// With something playing, its cover sits in the ring, the level in the ring's opening, and the
+// song and artist under it.
 void drawMaster(const char *modeName, int pct, bool muted, const String &title, const String &subtitle,
-                const String &info, const Status &st);
+                const String &info, const Status &st, const NowPlaying *np = nullptr);
 void drawMenu(const String &title, const String *items, int count, int selected);
 void drawMessage(const String &title, const String &body, int progressPct = -1);
 void drawSmallMessage(int idx, const String &line1, const String &line2);   // on a fader screen

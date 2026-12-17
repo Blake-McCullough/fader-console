@@ -54,7 +54,13 @@ static void handleRoot() {
   p += "<label><input type=checkbox name=inv value=1";
   if (settings.screenInvert) p += " checked";
   p += "> Invert fader screen colours (untick if colours look like a negative)</label>";
-  p += "<label>Main screen</label><select name=mscr>";
+  p += "<label>Sliders wired the other way round (top reads 0)</label><div>";
+  for (int i = 0; i < NUM_FADERS; i++) {
+    p += "<label style=\"display:inline-block;margin-right:14px\"><input type=checkbox name=rev" + String(i + 1) + " value=1";
+    if (settings.faderReverse & (1 << i)) p += " checked";
+    p += "> Fader " + String(i + 1) + "</label>";
+  }
+  p += "</div><label>Main screen</label><select name=mscr>";
   for (uint8_t t = 0; t <= 1; t++) {
     p += "<option value=" + String(t) + (settings.mainScreen == t ? " selected>" : ">");
     p += t == 1 ? "3.5&quot; ST7796 (320x480)" : "3.2&quot; ILI9341 (240x320)";
@@ -83,6 +89,8 @@ static void handleSave() {
   settings.backlight = constrain(arg("bl").toInt(), 10, 255);
   settings.encStepsPerDetent = constrain(arg("enc").toInt(), 1, 8);
   settings.screenInvert = web.hasArg("inv");
+  settings.faderReverse = 0;
+  for (int i = 0; i < NUM_FADERS; i++) if (web.hasArg(("rev" + String(i + 1)).c_str())) settings.faderReverse |= 1 << i;
   if (web.hasArg("mscr")) settings.mainScreen = constrain(arg("mscr").toInt(), 0, 1);
   settings.mainInvert = web.hasArg("minv");
   settings.autoUpdate = web.hasArg("upd");
@@ -142,6 +150,13 @@ void loop() {
   }
   static uint32_t lastScan = 0;
   if (apOn && millis() - lastScan > 20000 && WiFi.scanComplete() != WIFI_SCAN_RUNNING) { lastScan = millis(); WiFi.scanNetworks(true); }
+}
+
+void reconnect() {
+  WiFi.disconnect();
+  wifiStart = millis();
+  if (settings.wifiSsid.length()) WiFi.begin(settings.wifiSsid.c_str(), settings.wifiPass.c_str());
+  else if (!apOn) startSetupNetwork();
 }
 
 bool wifiConnected() { return WiFi.status() == WL_CONNECTED; }

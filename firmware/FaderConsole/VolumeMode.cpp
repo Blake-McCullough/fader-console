@@ -44,10 +44,23 @@ void VolumeMode::onPcLine(const String &line) {
     PcLink::send(String("MODE ") + (active ? "pc" : "home"));
     asked = "";
     masterKnown = false;
+    clearNowPlaying();
     return;
   }
   if (cmd == "PING") { PcLink::send("PONG"); return; }
   if (cmd == "ICON") { handleIcon(args); return; }
+  if (cmd == "NOW") {                                           // NOW <title>|<artist>, or nothing: not playing
+    int bar = args.indexOf('|');
+    npTitle = bar < 0 ? args : args.substring(0, bar);
+    npArtist = bar < 0 ? String() : args.substring(bar + 1);
+    if (active) drawMainScreen();
+    return;
+  }
+  if (cmd == "NOWART") {                                        // NOWART <w> <h> <base64>, or nothing: no cover
+    handleNowArt(args);
+    if (active) drawMainScreen();
+    return;
+  }
   if (cmd == "MASTER") {                                        // MASTER <0-100> <mute 0|1>, or "-" to stop
     int vol = 0, mute = 0;
     if (!args.length() || args[0] == '-') {
@@ -156,6 +169,25 @@ void VolumeMode::handleArt(int n, const String &args) {
   if (active) drawFader(n);
 }
 
+void VolumeMode::handleNowArt(const String &args) {
+  int w = 0, h = 0, used = 0;
+  npSize = 0;
+  if (sscanf(args.c_str(), "%d %d %n", &w, &h, &used) < 2 || w != h || w < 16 || w > 128) return;
+  const size_t need = (size_t)w * h * 2;
+  if (!npArt) npArt = (uint16_t *)ps_malloc(128 * 128 * 2 + 4);
+  if (!npArt) return;
+  const char *b64 = args.c_str() + used;
+  size_t outLen = 0;
+  if (mbedtls_base64_decode((uint8_t *)npArt, 128 * 128 * 2 + 4, &outLen, (const unsigned char *)b64, strlen(b64)) == 0 && outLen == need)
+    npSize = w;
+}
+
+void VolumeMode::clearNowPlaying() {
+  npTitle = "";
+  npArtist = "";
+  npSize = 0;
+}
+
 // ------------------------------- what you do on the console ----------------------------
 void VolumeMode::onHandMove(int i, int pct) {
   lastActivity = millis();
@@ -186,6 +218,7 @@ void VolumeMode::loop() {
     if (!conn) {                                                       // PC app gone: clear the channels
       for (auto &c : ch) { c.assigned = false; c.idle = false; c.hasArt = false; }
       masterKnown = false;
+      clearNowPlaying();
     }
     if (active) redraw();
   }
@@ -217,10 +250,15 @@ void VolumeMode::drawMainScreen() {
   String info;
   if (!PcLink::connected()) info = "Waiting for the PC app";
   else info = PcLink::usbActive() ? "Connected by USB" : "Connected by Bluetooth";
+  Ui::NowPlaying np;
+  np.title = npTitle;
+  np.artist = npArtist;
+  if (npSize) { np.art = npArt; np.size = npSize; }
   if (PcLink::connected() && masterKnown) {
-    Ui::drawMaster(title(), masterVol, masterMuted, pageTitle, pageSub, info, consoleStatus());
+    Ui::drawMaster(title(), masterVol, masterMuted, pageTitle, pageSub, info, consoleStatus(), &np);
     return;
   }
+  if (PcLink::connected() && npTitle.length()) info = npArtist.length() ? npTitle + " - " + npArtist : npTitle;
   Ui::drawMain(title(), PcLink::connected() ? pageTitle : String("PC Volume"), PcLink::connected() ? pageSub : String(""), info, consoleStatus());
 }
 

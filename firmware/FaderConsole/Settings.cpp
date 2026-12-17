@@ -23,6 +23,7 @@ void Settings::load() {
   mainInvert = prefs.getBool("mainInv", false);
   mainFlip = prefs.getBool("mainFlip", false);
   mainScreen = prefs.getUChar("mainScr", 0);
+  faderReverse = prefs.getUChar("fadRev", 0) & 0x0F;
   hiddenAreas = prefs.getString("hideAreas", "");
   prefs.end();
   if (updateRepo.length() == 0) updateRepo = DEFAULT_UPDATE_REPO;
@@ -49,6 +50,7 @@ void Settings::save() {
   prefs.putBool("mainInv", mainInvert);
   prefs.putBool("mainFlip", mainFlip);
   prefs.putUChar("mainScr", mainScreen);
+  prefs.putUChar("fadRev", faderReverse);
   prefs.putString("hideAreas", hiddenAreas);
   prefs.end();
 }

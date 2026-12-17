@@ -21,7 +21,10 @@ Unknown messages are ignored in both directions. Fader / channel numbers start a
 | `MUTE <n> <0\|1>` | Mute changed on the PC. |
 | `COLOR <n> <RRGGBB>` | Accent / LED colour for channel *n* (hex). |
 | `ICON <id> 64 64 <base64>` | Icon pixels: 64×64 RGB565, little-endian, base64. Stored in the console's flash. Only sent when the console asks with `NEEDICON`. |
-| `ART <n> 64 64 <base64>` | A picture for fader *n* that replaces its icon, e.g. the cover of the song that's playing. Same pixel format as `ICON`, but kept in memory only. `ART <n>` alone clears it; so does `CLR`, and a `CH` with a different name or icon. |
+| `ART <n> 64 64 <base64>` | A picture for fader *n* that replaces its icon. Same pixel format as `ICON`, but kept in memory only. `ART <n>` alone clears it; so does `CLR`, and a `CH` with a different name or icon. (The PC app no longer sends it: song covers go to the main screen, `NOWART`.) |
+| `NOW <title>\|<artist>` | What the PC is playing, for the main screen (under the master dial). `NOW` alone: nothing is playing. Cleared when the link drops or the app says `HELLO`. |
+| `NOWART <size> <size> <base64>` | The cover of what's playing: *size*×*size* RGB565 little-endian, 16–128 (the app sends 88 for a 240×320 main screen, 128 for 320×480; 64 over Bluetooth). Drawn inside the master dial, shrunk if it doesn't fit. `NOWART` alone: no cover. |
+| `UPDATE` | Check for new firmware now, as **Check for updates** in the console's menu does, and install it if there is one (the console restarts). The console answers `INFO update <status>` straight away ("Checking for updates...") and again when the check is done. |
 | `MASTER <0-100> <mute 0\|1>` | The PC's master volume. Once the console has had one, its main screen shows a master volume dial (the knob) with the page title above it. `MASTER -` goes back to the plain page screen. |
 | `GETSET` | Send all the console's settings: the console answers with `SET` and `INFO` lines, then `SETEND`. |
 | `SET <key> <value>` | Change a console setting (see the table below). It's saved, and the console answers with `SET <key> <value>` as it now is. |
@@ -44,7 +47,7 @@ Icon ids: 1–24 characters, letters, digits, `-` or `_`.
 | `NEEDICON <id>` | The console doesn't have this icon yet. |
 | `PONG` | Reply to `PING`. |
 | `SET <key> <value>` | A setting's value (reply to `GETSET` or `SET`). |
-| `INFO <key> <value>` | Read-only state, with `GETSET`: `wifi` (network name or `-`), `ip`, `ha` (`online`, `offline` or `off`), `main` (main screen size, e.g. `240x320`). |
+| `INFO <key> <value>` | Read-only state, with `GETSET`: `wifi` (network name or `-`), `ip`, `ha` (`online`, `offline` or `off`), `main` (main screen size, e.g. `240x320`), `update` (the last update check's result, e.g. `Up to date (0.4.1)`; also sent after `UPDATE`). |
 | `SETEND` | End of the `GETSET` reply. |
 | `RESTART` | The setting just changed needs a restart; the console restarts in about a second. |
 | `AREA <id> <hidden 0\|1> <name…>` | A Home Assistant area with lights. |
@@ -68,3 +71,6 @@ Icon ids: 1–24 characters, letters, digits, `-` or `_`.
 | `haUrl` | text | Home Assistant address, e.g. `http://homeassistant.local:8123` |
 | `haToken` | text, or `-` to clear | Home Assistant long-lived access token. The console never sends it back: `SET haToken` answers `1` (set) or `0`. |
 | `hiddenAreas` | area ids, comma separated | Areas left out of smart home mode |
+| `faderReverse` | 0–15, bit *n* = fader *n*+1 | Sliders wired the other way round (the top reads low). The motor direction is found by calibration anyway. Changing it moves each fader to its level from the other end. |
+| `wifiSsid` | text | Wi-Fi network name. The console joins the network about 1.5 s after the last of `wifiSsid` / `wifiPass` changes. |
+| `wifiPass` | text, or `-` for none | Wi-Fi password. Never sent back: `SET wifiPass` answers `1` (set) or `0`. |

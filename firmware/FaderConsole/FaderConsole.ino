@@ -223,6 +223,7 @@ void setup() {
 
   I2CBus::begin();
   MotorFaders::begin();          // also owns the screens' reset line, so it goes first
+  MotorFaders::setReverse(settings.faderReverse);
   Screens::begin();
   if (switchScreen) {
     for (int i = 0; i < NUM_FADERS; i++) {
