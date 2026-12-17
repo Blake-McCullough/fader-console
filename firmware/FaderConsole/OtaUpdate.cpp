@@ -81,7 +81,11 @@ static bool fetch(const String &repo, String &latestOut, String &assetOut, Strin
   JsonDocument doc;
   DeserializationError e = deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filter));
   http.end();
-  if (e) { statOut = "Bad reply from GitHub"; return false; }
+  if (e) {
+    statOut = String("Bad reply from GitHub (") + e.c_str() + ", " +
+              String(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024) + " KB free)";
+    return false;
+  }
 
   latestOut = doc["tag_name"] | "";
   for (JsonVariantConst a : doc["assets"].as<JsonArrayConst>())
