@@ -33,6 +33,10 @@ pub const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const READ_TIMEOUT: Duration = Duration::from_millis(100);
 /// A write that makes no progress for this long fails (like the Python app's write_timeout).
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+/// Big lines (a song cover is ~21 KB) go in pieces this size with [`PACE_GAP`] between them, ~340
+/// KB/s: the console's USB port drops what doesn't fit in its buffer while it's busy drawing.
+const PACE_CHUNK: usize = 2048;
+const PACE_GAP: Duration = Duration::from_millis(6);
 /// A "line" longer than this without a newline is garbage, not the console: it's dropped.
 /// (The console's longest lines, `SCR` frames of the 3.5" main screen, stay well below it.)
 pub const MAX_LINE: usize = 1 << 20;
@@ -221,6 +225,18 @@ fn write_all(port: &mut dyn Port, mut data: &[u8]) -> io::Result<()> {
             return Err(io::Error::new(io::ErrorKind::TimedOut, "write timed out"));
         }
         std::thread::sleep(Duration::from_millis(5));
+    }
+    Ok(())
+}
+
+/// [`write_all`] in pieces of [`PACE_CHUNK`] with [`PACE_GAP`] between them.
+fn write_paced(port: &mut dyn Port, data: &[u8]) -> io::Result<()> {
+    let mut chunks = data.chunks(PACE_CHUNK).peekable();
+    while let Some(chunk) = chunks.next() {
+        write_all(port, chunk)?;
+        if chunks.peek().is_some() {
+            std::thread::sleep(PACE_GAP);
+        }
     }
     Ok(())
 }
@@ -416,7 +432,7 @@ pub fn start_link(name: &str, reader: Box<dyn Port>, writer: Box<dyn Port>) -> L
             let mut writer = writer; // let go before `_done`, like the reader
             while let Some(line) = out_rx.blocking_recv() {
                 let data = format!("{line}\n");
-                if let Err(e) = write_all(writer.as_mut(), data.as_bytes()) {
+                if let Err(e) = write_paced(writer.as_mut(), data.as_bytes()) {
                     log::info!("USB write failed: {e}");
                     stop_w.store(true, Ordering::Relaxed); // the reader stops, the link ends
                     return;
@@ -632,6 +648,38 @@ impl Ports for FakePorts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn big_lines_go_in_paced_pieces() {
+        /// Remembers the size of each write.
+        struct Sizes(Vec<usize>);
+        impl Port for Sizes {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Ok(0)
+            }
+            fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+                self.0.push(data.len());
+                Ok(data.len())
+            }
+            fn clear_input(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+            fn try_clone(&self) -> io::Result<Box<dyn Port>> {
+                Err(io::Error::other("no"))
+            }
+        }
+        let mut port = Sizes(vec![]);
+        let t0 = Instant::now();
+        write_paced(&mut port, &[b'x'; 5000]).unwrap();
+        assert_eq!(port.0, [2048, 2048, 904]);
+        assert!(t0.elapsed() >= PACE_GAP * 2);
+        // a short line: at once
+        let mut port = Sizes(vec![]);
+        let t0 = Instant::now();
+        write_paced(&mut port, b"VOL 1 50\n").unwrap();
+        assert_eq!(port.0, [9]);
+        assert!(t0.elapsed() < PACE_GAP);
+    }
 
     fn info(name: &str, vid: Option<u16>) -> PortInfo {
         PortInfo {

@@ -222,10 +222,11 @@ void VolumeMode::loop() {
       clearNowPlaying();
       lostLink = true;
     } else if (lostLink) {
-      // the PC was silent long enough for the channels to be cleared, then came back without
-      // saying hello (a stall, not a new connection): say hello so it sends everything again
+      // the channels were cleared (the PC was silent too long, or the console restarted while
+      // the PC stayed connected, as on the USB-serial port) and the PC carries on without a new
+      // hello: ask it for everything again
       lostLink = false;
-      PcLink::send(String("HELLO FaderConsole ") + FW_VERSION + " " + NUM_FADERS);
+      PcLink::send("SENDALL");
     }
     if (active) redraw();
   }

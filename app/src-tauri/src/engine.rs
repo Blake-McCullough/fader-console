@@ -41,9 +41,17 @@ use crate::transport::{BleOutcome, Connector, Link, LinkKind};
 use crate::updater::{self, After, UpdateBackend, UpdateError, UpdateInfo};
 
 pub const PING_EVERY: Duration = Duration::from_secs(2);
-/// No line from the console for longer than this: the link is dropped.
-pub const SILENT_LIMIT: Duration = Duration::from_secs(6);
+/// No line from the console for longer than this: the link is dropped (the console gives the PC
+/// as long before it clears its channels).
+pub const SILENT_LIMIT: Duration = Duration::from_secs(10);
 pub const RETRY_EVERY: Duration = Duration::from_secs(3);
+/// A Bluetooth link the console closes within this long counts as refused (it's locked to
+/// another PC, or something's wrong with it)...
+pub const BLE_QUICK_CLOSE: Duration = Duration::from_secs(3);
+/// ...and after this many in a row, automatic mode leaves Bluetooth alone for [`BLE_REST`]
+/// (USB is still looked for as usual).
+pub const BLE_QUICK_CLOSES: u32 = 3;
+pub const BLE_REST: Duration = Duration::from_secs(60);
 /// Pause after a lost link before searching again.
 pub const AFTER_LOST: Duration = Duration::from_secs(1);
 /// Pause after the console said `RESTART` before searching again. The firmware restarts 0.8 s
@@ -436,6 +444,12 @@ struct Engine {
     /// The connection settings changed while searching: search again when it's done.
     kicked: bool,
     retry_at: Option<Instant>,
+    /// When the link now was made.
+    link_since: Option<Instant>,
+    /// Bluetooth links the console closed at once, in a row.
+    ble_quick_closes: u32,
+    /// Automatic mode doesn't try Bluetooth until then.
+    ble_rest_until: Option<Instant>,
     /// A link being closed; the next search waits for it (the port must be free to probe).
     closing: Option<JoinHandle<()>>,
 
@@ -518,6 +532,9 @@ impl Engine {
             search: None,
             kicked: false,
             retry_at: None,
+            link_since: None,
+            ble_quick_closes: 0,
+            ble_rest_until: None,
             closing: None,
             next_poll: now,
             polling: None,
@@ -619,6 +636,7 @@ impl Engine {
             }
             Event::Line(None) => {
                 log::info!("{} closed", self.link_description());
+                self.count_quick_close();
                 self.end_session(AFTER_LOST);
             }
             Event::PingDue => self.ping(),
@@ -745,11 +763,12 @@ impl Engine {
             return;
         }
         self.retry_at = None;
+        let resting = self.ble_rest_until.is_some_and(|t| Instant::now() < t);
         let cfg = &self.c.config;
         let params = SearchParams {
             transport: cfg.transport.clone(),
             serial_port: cfg.serial_port.clone(),
-            use_bluetooth: cfg.use_bluetooth,
+            use_bluetooth: cfg.use_bluetooth && !resting,
             ble_address: cfg.ble_address.clone(),
         };
         let connector = self.connector.clone();
@@ -791,7 +810,31 @@ impl Engine {
         }
     }
 
+    /// A link ended by the console: a Bluetooth one it closed at once counts towards resting
+    /// Bluetooth (a console locked to another PC accepts the link and drops it straight away,
+    /// and trying every few seconds only keeps its Bluetooth busy).
+    fn count_quick_close(&mut self) {
+        let quick = self.link.as_ref().is_some_and(|l| l.kind == LinkKind::Ble)
+            && self
+                .link_since
+                .is_some_and(|t| t.elapsed() < BLE_QUICK_CLOSE);
+        if !quick {
+            self.ble_quick_closes = 0;
+            return;
+        }
+        self.ble_quick_closes += 1;
+        if self.ble_quick_closes >= BLE_QUICK_CLOSES {
+            log::info!(
+                "the console keeps closing Bluetooth at once (paired to another PC? Use 'Pair \
+                 new PC' on the console): not trying Bluetooth again for a minute"
+            );
+            self.ble_quick_closes = 0;
+            self.ble_rest_until = Some(Instant::now() + BLE_REST);
+        }
+    }
+
     fn begin_session(&mut self, link: Link) {
+        self.link_since = Some(Instant::now());
         let out = link.out.clone();
         self.c.attach(Box::new(move |line: &str| {
             let _ = out.send(line.to_string());
@@ -860,6 +903,8 @@ impl Engine {
 
     /// Drop the link and search at once (the connection settings changed).
     fn reconnect(&mut self) {
+        self.ble_rest_until = None;
+        self.ble_quick_closes = 0;
         if self.link.is_some() {
             self.end_session(Duration::ZERO);
         } else if self.search.is_some() {

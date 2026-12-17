@@ -193,12 +193,18 @@ test("sliders wired the other way round, the console's Wi-Fi and its updates", a
   await settle();
   await openPage("Console");
   // fader 2 is reversed (bit 1)
-  const reversed = screen.getByRole("group", { name: "Sliders wired the other way round" });
+  const reversed = screen.getByRole("group", { name: "Reverse a slider" });
   expect(within(reversed).getByLabelText("Fader 2")).toBeChecked();
   expect(within(reversed).getByLabelText("Fader 1")).not.toBeChecked();
   await fireEvent.click(within(reversed).getByLabelText("Fader 4"));
   await settle();
   expect(engine.sent("change_setting")).toContainEqual({ key: "faderReverse", value: 2 | 8 });
+  // and the knob
+  const knob = screen.getByLabelText(/Reverse the knob/);
+  expect(knob).not.toBeChecked();
+  await fireEvent.click(knob);
+  await settle();
+  expect(engine.sent("change_setting")).toContainEqual({ key: "encReverse", value: true });
 
   // Wi-Fi: the password only when one is typed, then the name (which makes it join)
   const name = screen.getByLabelText("Network name");
@@ -381,7 +387,7 @@ test("console settings wait for the console", async () => {
   render(App);
   await settle();
   await openPage("Console");
-  expect(screen.getAllByText("Connect the console to change these.")).toHaveLength(3);
+  expect(screen.getAllByText("Connect the console to change these.")).toHaveLength(4);
 });
 
 test("console settings while the console restarts (the link is let go meanwhile)", async () => {

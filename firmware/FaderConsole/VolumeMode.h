@@ -36,7 +36,7 @@ class VolumeMode : public Mode {
   };
   Ch ch[NUM_FADERS];
   String pageTitle = "PC Volume", pageSub;
-  bool lostLink = false;   // the channels were cleared for a silent PC: say hello when it's back
+  bool lostLink = true;    // nothing from the PC yet (or cleared): SENDALL unless it says hello
   bool wasConnected = false;
   uint32_t lastActivity = 0;
   String asked;                               // icon ids already requested (comma list)

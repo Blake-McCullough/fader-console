@@ -60,7 +60,7 @@ cd app/src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnin
 the way CI's smoke test and the self-updater do.
 
 The engine's tests run against fake consoles and fake audio in tokio's paused time, so the
-2 s ping, 6 s silence and 15 s USB check are checked exactly. `tests/command_line.rs` also runs
+2 s ping, 10 s silence and 15 s USB check are checked exactly. `tests/command_line.rs` also runs
 the whole app headless against the pretend console below (Linux).
 
 The Rust tests carry over the Python app's tests (`pc/tests/test_protocol.py`,
@@ -241,11 +241,17 @@ FADER_CONSOLE_FAKE_AUDIO=1 cargo run -- --no-tray -v --usb /dev/pts/N   # termin
 cargo test --lib live_mpris -- --ignored                            # the watcher against it, by itself
 ```
 
-The console gets `CH 1 - 80 0 Spotify`, then `ART 1 64 64 …`; `stop` in the player's terminal
-sends `ART 1`.
+The console gets `NOW <title>|<artist>` and `NOWART 88 88 …` for its main screen; `stop` in the
+player's terminal sends `NOW` and `NOWART`.
 
 ## Notes
 
+- The link: a ping every 2 s; 10 s without a line from the console drops it (the console
+  clears its channels after 10 s without one from the PC, and says `SENDALL` when the PC carries
+  on, so everything is sent again). Over USB, lines longer than 2 KB go in 2 KB pieces 6 ms apart:
+  the console's USB port drops what doesn't fit in its buffer while it's busy. A Bluetooth link the
+  console closes within 3 s, three times in a row, rests Bluetooth for a minute in automatic mode.
+  The console's `INFO reset` (why it last started) is logged, so a crash or a power dip shows.
 - Tauri only accepts letters, digits, `-` and `.` in its app identifier, so `tauri.conf.json`
   uses `io.github.blake-mccullough.fader-console`. The Linux desktop file and icon are meant to
   keep the Python app's name, `io.github.blake_mccullough.fader_console`, when packaging is done.

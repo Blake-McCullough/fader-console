@@ -126,6 +126,7 @@ export function fakeSnapshot(): Snapshot {
       haToken: "1",
       hiddenAreas: "garage",
       faderReverse: "2",
+      encReverse: "0",
       wifiSsid: "Home",
       wifiPass: "1",
     },

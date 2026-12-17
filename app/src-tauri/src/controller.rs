@@ -998,6 +998,10 @@ impl Controller {
                     .insert(args[0].clone(), args[1..].join(" "));
             }
             "INFO" if !args.is_empty() => {
+                if args[0] == "reset" {
+                    // a crash or a power dip shows up in the log
+                    log::info!("the console last started from: {}", args[1..].join(" "));
+                }
                 let old = self
                     .console_info
                     .insert(args[0].clone(), args[1..].join(" "));
@@ -1009,6 +1013,21 @@ impl Controller {
                 }
             }
             "SETEND" => self.settings_loaded = true,
+            // the console lost what it showed (a long silence, or it restarted while the link
+            // stayed up): everything again, as for a new connection
+            "SENDALL" => {
+                log::info!("the console asked for everything again");
+                self.sent = vec![Sent::default(); N];
+                self.page_text = None;
+                self.master_sent = None;
+                self.now_sent = None;
+                self.now_art_sent = None;
+                if self.preview_wanted {
+                    self.preview_sent = false;
+                    self.set_preview(true);
+                }
+                self.sync();
+            }
             "RESTART" => {
                 self.restarting = true;
                 self.status_changed = true;

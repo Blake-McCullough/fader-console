@@ -1,5 +1,8 @@
 <script lang="ts">
-  // A live picture of one of the console's screens (RGB565 little-endian, base64).
+  // A live picture of one of the console's screens (RGB565 little-endian, base64). Shown bigger
+  // than it is (on high-DPI screens, 1.3-2.5x), its pixels are kept square and sharp; smaller, it's
+  // smoothed (dropping rows would lose thin letters).
+  import { onMount } from "svelte";
   import type { ScreenFrame } from "../lib/types";
 
   interface Props {
@@ -10,6 +13,21 @@
   }
   let { frame, width, height, label }: Props = $props();
   let canvas: HTMLCanvasElement | undefined = $state();
+  let dpr = $state(typeof window === "undefined" ? 1 : window.devicePixelRatio || 1);
+  const sharp = $derived(frame.width > 0 && width * dpr >= frame.width);
+
+  // the window can move to a screen with another scaling
+  onMount(() => {
+    let query: MediaQueryList | undefined;
+    const watch = () => {
+      dpr = window.devicePixelRatio || 1;
+      query?.removeEventListener("change", watch);
+      query = window.matchMedia?.(`(resolution: ${dpr}dppx)`);
+      query?.addEventListener("change", watch);
+    };
+    watch();
+    return () => query?.removeEventListener("change", watch);
+  });
 
   $effect(() => {
     if (!canvas) return;
@@ -36,7 +54,13 @@
 </script>
 
 <span class="wrap" role="img" aria-label={label}>
-  <canvas bind:this={canvas} class="screen" style:width="{width}px" style:height="{height}px" data-live="true"
+  <canvas
+    bind:this={canvas}
+    class="screen"
+    class:sharp
+    style:width="{width}px"
+    style:height="{height}px"
+    data-live="true"
   ></canvas>
 </span>
 
@@ -49,5 +73,9 @@
   .screen {
     display: block;
     background: #000;
+  }
+
+  .screen.sharp {
+    image-rendering: pixelated;
   }
 </style>

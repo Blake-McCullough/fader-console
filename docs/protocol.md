@@ -12,7 +12,7 @@ Unknown messages are ignored in both directions. Fader / channel numbers start a
 | Message | Meaning |
 |---|---|
 | `HELLO <app> <version>` | Start of a session. The console answers `HELLO` and `MODE`. |
-| `PING` | Keep-alive, send every 2 s. The console answers `PONG`. It treats the PC as gone after 6 s of silence. |
+| `PING` | Keep-alive, send every 2 s. The console answers `PONG`. It treats the PC as gone after 10 s of silence (and clears its channels). |
 | `PAGE <title>\|<subtitle>` | Text for the main screen, e.g. `PAGE Apps\|1-4 of 7`. |
 | `CH <n> <icon\|-> <volume\|-> <mute> <name…>` | Fader *n* now controls something. `icon` is an icon id (or `-`), volume 0–100, mute 0/1, then the display name (may contain spaces). Volume `-` means the fader is set up but has nothing to control right now (e.g. a "Games" fader with no game running): the screen shows the name greyed out and the fader stays where it is. |
 | `NOTE <n> <text…>` | Small text at the bottom of fader *n*'s screen (13 characters fit), e.g. the collection a game belongs to. Cleared by `CH` and `CLR`; `NOTE <n>` alone clears it. |
@@ -46,8 +46,9 @@ Icon ids: 1–24 characters, letters, digits, `-` or `_`.
 | `BTN <n> <1\|0>` | Button *n* on the button board pressed / released. |
 | `NEEDICON <id>` | The console doesn't have this icon yet. |
 | `PONG` | Reply to `PING`. |
+| `SENDALL` | The console has none of the channels, page, master or what's playing any more (it cleared them after 10 s of silence, or it restarted while the PC stayed connected, as on the USB-serial port) and the PC carried on without a new `HELLO`: send everything again. |
 | `SET <key> <value>` | A setting's value (reply to `GETSET` or `SET`). |
-| `INFO <key> <value>` | Read-only state, with `GETSET`: `wifi` (network name or `-`), `ip`, `ha` (`online`, `offline` or `off`), `main` (main screen size, e.g. `240x320`), `update` (the last update check's result, e.g. `Up to date (0.4.1)`; also sent after `UPDATE`). |
+| `INFO <key> <value>` | Read-only state, with `GETSET`: `wifi` (network name or `-`), `ip`, `ha` (`online`, `offline` or `off`), `main` (main screen size, e.g. `240x320`), `update` (the last update check's result, e.g. `Up to date (0.4.1)`; also sent after `UPDATE`), `reset` (why the console last started: `power on`, `reset button`, `restarted itself`, `crash`, `task watchdog`, `power dip (brownout)`, ...), `uptime` (seconds since). |
 | `SETEND` | End of the `GETSET` reply. |
 | `RESTART` | The setting just changed needs a restart; the console restarts in about a second. |
 | `AREA <id> <hidden 0\|1> <name…>` | A Home Assistant area with lights. |
@@ -66,6 +67,7 @@ Icon ids: 1–24 characters, letters, digits, `-` or `_`.
 | `ledCount` | 0–200 | RGB LEDs on the strip (0 = none) |
 | `ledBrightness` | 0–255 | |
 | `encSteps` | 1–8 | Encoder steps per click |
+| `encReverse` | 0/1 | The knob turns the other way (for an encoder wired A/B the other way round) |
 | `bluetooth` | 0 / 1 | Bluetooth link to the PC. Turning it off drops a Bluetooth connection. |
 | `autoUpdate` | 0 / 1 | Install firmware updates automatically |
 | `haUrl` | text | Home Assistant address, e.g. `http://homeassistant.local:8123` |

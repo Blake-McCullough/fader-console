@@ -319,7 +319,7 @@ async fn restart_drops_the_link_and_the_console_gets_everything_again() {
     settle().await;
     con.drain();
     // the console restarts (e.g. after switching its main screen); on a USB-serial port it may
-    // answer again within the 6 s a silent link is given, so the app lets go at once
+    // answer again within the 10 s a silent link is given, so the app lets go at once
     let t0 = Instant::now();
     con.say("RESTART");
     settle().await;
@@ -513,7 +513,7 @@ async fn console_lines_reach_the_controller() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn ping_every_2s_and_a_silent_console_is_dropped_after_6s() {
+async fn ping_every_2s_and_a_silent_console_is_dropped_after_10s() {
     let mut h = start(|_, w| w.usb = Some("COM5".into()));
     let mut con = h.link().await;
     let t0 = Instant::now();
@@ -525,29 +525,57 @@ async fn ping_every_2s_and_a_silent_console_is_dropped_after_6s() {
     assert_eq!(pings(con.drain()), 0);
     at(t0, 2.1).await;
     assert_eq!(pings(con.drain()), 1);
-    at(t0, 6.1).await;
-    // 2 s, 4 s and 6 s (6 s of silence isn't more than 6 s yet)
-    assert_eq!(pings(con.drain()), 2);
+    at(t0, 10.1).await;
+    // 4, 6, 8 and 10 s (10 s of silence isn't more than 10 s yet)
+    assert_eq!(pings(con.drain()), 4);
     assert!(!con.closed());
     assert_eq!(h.status().await, "Connected over USB (COM5)");
-    at(t0, 7.9).await;
+    at(t0, 11.9).await;
     assert!(!con.closed());
-    at(t0, 8.1).await;
+    at(t0, 12.1).await;
     assert!(
         con.closed(),
-        "dropped at the 8 s ping: nothing heard for more than 6 s"
+        "dropped at the 12 s ping: nothing heard for more than 10 s"
     );
     assert_eq!(pings(con.drain()), 0);
     assert_eq!(h.status().await, DISCONNECTED);
     assert_eq!(h.world(|w| w.usb_searches), 1);
 
     // looks again 1 s later
-    at(t0, 8.9).await;
+    at(t0, 12.9).await;
     assert_eq!(h.world(|w| w.usb_searches), 1);
     let con2 = h.link().await;
-    assert!((Instant::now() - t0).as_secs_f64() >= 9.0);
+    assert!((Instant::now() - t0).as_secs_f64() >= 13.0);
     assert_eq!(h.world(|w| w.usb_searches), 2);
     assert!(!con2.closed());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_console_that_lost_everything_gets_it_again() {
+    let mut h = start(|_, w| w.usb = Some("COM5".into()));
+    let mut con = h.link().await;
+    con.say("HELLO FaderConsole 0.4.3 4");
+    settle().await;
+    let first: Vec<String> = con
+        .drain()
+        .into_iter()
+        .filter(|l| l.starts_with("CH ") || l.starts_with("PAGE "))
+        .collect();
+    assert!(!first.is_empty());
+    // nothing changed, so nothing is sent again...
+    con.say("PONG");
+    settle().await;
+    assert!(!con.drain().iter().any(|l| l.starts_with("CH ")));
+    // ...until the console says it lost it all
+    con.say("SENDALL");
+    settle().await;
+    let again: Vec<String> = con
+        .drain()
+        .into_iter()
+        .filter(|l| l.starts_with("CH ") || l.starts_with("PAGE "))
+        .collect();
+    assert_eq!(again, first);
+    assert!(!con.closed());
 }
 
 #[tokio::test(start_paused = true)]
@@ -642,6 +670,28 @@ async fn bluetooth_problems_are_shown() {
     // and tries again 3 s later
     tokio::time::sleep(Duration::from_millis(3100)).await;
     assert_eq!(h.world(|w| w.ble_searches.len()), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_console_that_keeps_closing_bluetooth_is_left_alone_for_a_minute() {
+    let mut h = start(|c, w| {
+        c.transport = "auto".into();
+        w.ble = Some("AA:BB:CC:DD:EE:FF".into());
+    });
+    // the console takes the link and drops it at once, three times
+    for _ in 0..3 {
+        let con = h.link().await;
+        drop(con);
+        settle().await;
+    }
+    assert_eq!(h.world(|w| w.ble_searches.len()), 3);
+    let usb = h.world(|w| w.usb_searches);
+    // USB is still looked for, Bluetooth isn't, for a minute
+    tokio::time::sleep(Duration::from_secs(55)).await;
+    assert_eq!(h.world(|w| w.ble_searches.len()), 3);
+    assert!(h.world(|w| w.usb_searches) > usb + 10);
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(h.world(|w| w.ble_searches.len()), 4);
 }
 
 #[tokio::test(start_paused = true)]

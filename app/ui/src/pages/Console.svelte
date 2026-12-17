@@ -267,6 +267,58 @@
     </p>
   </section>
 
+  <section class="card" aria-labelledby="hw-title">
+    <h2 id="hw-title">Sliders and knob</h2>
+    {#if note}
+      <p class="hint" role="status">{note}</p>
+    {:else}
+      {#if "faderReverse" in cs}
+        <div class="reverse" role="group" aria-labelledby="rev-title">
+          <span id="rev-title" class="group-label">Reverse a slider</span>
+          {#each [0, 1, 2, 3] as n (n)}
+            <label class="opt">
+              <input
+                type="checkbox"
+                checked={(reverse & (1 << n)) !== 0}
+                onchange={(e) => setReverse(n, (e.currentTarget as HTMLInputElement).checked)}
+              />
+              Fader {n + 1}
+            </label>
+          {/each}
+        </div>
+        <p class="hint">
+          Tick a fader whose slider reads 100% at the bottom (its track is wired the other way round). Its motor follows
+          by itself.
+        </p>
+      {/if}
+      {#if "encReverse" in cs}
+        <label class="opt">
+          <input type="checkbox" checked={cs.encReverse === "1"} onchange={(e) => toggled("encReverse", e)} />
+          Reverse the knob (if turning it clockwise turns the volume down)
+        </label>
+      {/if}
+      {#if !("faderReverse" in cs) || !("encReverse" in cs)}
+        <p class="hint">Update the console's firmware to reverse the sliders and the knob from here.</p>
+      {/if}
+      <div class="form">
+        <label for="cs-enc">Knob steps per click</label>
+        <input
+          id="cs-enc"
+          class="field num"
+          type="number"
+          min="1"
+          max="8"
+          title="4 for most EC11 encoders; 2 if it skips"
+          value={shown("encSteps")}
+          onfocus={() => hold("encSteps", true)}
+          onblur={() => hold("encSteps", false)}
+          oninput={(e) => later("encSteps", clampInput(e, 1, 8))}
+        />
+      </div>
+      <p class="hint">4 for most knobs. If it takes two clicks to move one step, lower it; if one click moves two steps, raise it.</p>
+    {/if}
+  </section>
+
   <section class="card" aria-labelledby="set-title">
     <h2 id="set-title">Console settings</h2>
     {#if note}
@@ -302,25 +354,6 @@
           </label>
         {/each}
 
-        {#if "faderReverse" in cs}
-          <span id="rev-title">Sliders wired the other way round</span>
-          <div class="reverse" role="group" aria-labelledby="rev-title">
-            {#each [0, 1, 2, 3] as n (n)}
-              <label class="opt">
-                <input
-                  type="checkbox"
-                  checked={(reverse & (1 << n)) !== 0}
-                  onchange={(e) => setReverse(n, (e.currentTarget as HTMLInputElement).checked)}
-                />
-                Fader {n + 1}
-              </label>
-            {/each}
-          </div>
-          <p class="hint wide">
-            Tick a fader whose slider reads 100% at the bottom. The motors sort out their own direction when the console
-            calibrates.
-          </p>
-        {/if}
 
         <label for="cs-leds">RGB LEDs on the strip</label>
         <input
@@ -349,20 +382,6 @@
           />
           <span class="val">{shown("ledBrightness")}</span>
         </div>
-
-        <label for="cs-enc">Encoder steps per click</label>
-        <input
-          id="cs-enc"
-          class="field num"
-          type="number"
-          min="1"
-          max="8"
-          title="4 for most EC11 encoders; 2 if it skips"
-          value={shown("encSteps")}
-          onfocus={() => hold("encSteps", true)}
-          onblur={() => hold("encSteps", false)}
-          oninput={(e) => later("encSteps", clampInput(e, 1, 8))}
-        />
 
         <label class="opt wide">
           <input type="checkbox" checked={cs.bluetooth === "1"} onchange={(e) => toggled("bluetooth", e)} />
@@ -650,16 +669,15 @@
   .reverse {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     gap: 8px 18px;
   }
 
-  .form > span {
+  .group-label {
     font-size: 14px;
+    margin-right: 6px;
   }
 
-  .form .hint {
-    margin: -4px 0 0;
-  }
 
   .status {
     margin: 0;
