@@ -199,12 +199,20 @@ async fn connect(adapter: &Adapter, p: Peripheral) -> Result<Link, String> {
     let id = p.id();
     let tx_uuid = tx.uuid;
     let dead_r = dead.clone();
+    // On Windows the peripheral only holds a weak reference to the adapter's event hub: once the
+    // last `Adapter` is dropped, `events` ends at once and the link would close straight after
+    // connecting. The reader keeps a copy for as long as the link lives.
+    let keep_adapter = adapter.clone();
     let reader = tokio::spawn(async move {
+        let _adapter = keep_adapter;
         let mut lines = LineBuffer::new();
         loop {
             tokio::select! {
                 n = notifications.next() => {
-                    let Some(n) = n else { break };
+                    let Some(n) = n else {
+                        log::info!("Bluetooth: the console's messages stopped");
+                        break;
+                    };
                     if n.uuid != tx_uuid {
                         continue;
                     }
@@ -220,7 +228,10 @@ async fn connect(adapter: &Adapter, p: Peripheral) -> Result<Link, String> {
                         break;
                     }
                     Some(_) => {}
-                    None => break,
+                    None => {
+                        log::info!("Bluetooth: the adapter stopped reporting");
+                        break;
+                    }
                 },
                 _ = dead_r.notified() => break,
             }
