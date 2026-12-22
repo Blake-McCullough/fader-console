@@ -5,12 +5,20 @@
 //! notifications on `6e400003-…` (console -> app) and write to `6e400002-…` (app -> console).
 //!
 //! Writes: each line is cut into chunks of the largest write-without-response the link allows
-//! (20-509 bytes). When a line takes more than one chunk, its last chunk is written *with*
-//! response, so icons and covers don't flood the console. One line at a time: a single task
-//! writes them in order.
+//! (20-509 bytes). One line at a time: a single task writes them in order. Big lines (icons,
+//! covers) mustn't flood the console: what its Bluetooth stack can't buffer is lost, or it
+//! refuses writes ("Insufficient Resources") and drops lines it already had. So:
+//! - in a line longer than one chunk, every chunk that brings the unanswered bytes to
+//!   [`ACK_EVERY`] and the last chunk are written *with* response;
+//! - [`Pacer`] keeps the average at [`RATE`] bytes a second (the first [`BURST`] bytes go at
+//!   once, so short lines aren't held up);
+//! - a write the console refuses is tried again a few times ([`WRITE_RETRIES`]) before the link
+//!   counts as broken;
+//! - each link starts with an empty line, which ends any half line the console kept from a link
+//!   that broke off mid-line.
 
 use std::ops::Range;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use btleplug::api::{
     Central, CentralEvent, Characteristic, Manager as _, Peripheral as _, ScanFilter, WriteType,
@@ -32,6 +40,54 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 pub const MIN_CHUNK: usize = 20;
 /// The largest write the console's stack takes.
 pub const MAX_CHUNK: usize = 509;
+/// Bytes written without response before a write waits for the console's answer (4 chunks of
+/// 509 bytes).
+pub const ACK_EVERY: usize = 2000;
+/// The average rate of writes, in bytes a second: a 44 KB cover takes about 2 s.
+pub const RATE: f64 = 24_000.0;
+/// Bytes that may go at once before [`RATE`] holds writes back.
+pub const BURST: f64 = 4096.0;
+/// How many more times a refused write is tried, waiting [`retry_wait`] before each.
+pub const WRITE_RETRIES: u32 = 4;
+
+/// The wait before retry `n` (1, 2, …): 100 ms, doubling.
+pub fn retry_wait(n: u32) -> Duration {
+    Duration::from_millis(100 << n.saturating_sub(1).min(6))
+}
+
+/// Keeps writes to an average of `rate` bytes a second, letting `burst` bytes through at once.
+pub struct Pacer {
+    rate: f64,
+    burst: f64,
+    credit: f64,
+    last: Option<Instant>,
+}
+
+impl Pacer {
+    pub fn new(rate: f64, burst: f64) -> Self {
+        Pacer {
+            rate,
+            burst,
+            credit: burst,
+            last: None,
+        }
+    }
+
+    /// How long to wait, at `now`, before writing `n` bytes.
+    pub fn wait(&mut self, n: usize, now: Instant) -> Duration {
+        if let Some(last) = self.last {
+            let earned = now.saturating_duration_since(last).as_secs_f64() * self.rate;
+            self.credit = (self.credit + earned).min(self.burst);
+        }
+        self.last = Some(now);
+        self.credit -= n as f64;
+        if self.credit >= 0.0 {
+            Duration::ZERO
+        } else {
+            Duration::from_secs_f64(-self.credit / self.rate)
+        }
+    }
+}
 
 /// Bytes per write for a link with this ATT MTU. `None` (the size couldn't be read) gives the
 /// safe 20 bytes.
@@ -43,15 +99,22 @@ pub fn chunk_size(mtu: Option<u16>) -> usize {
 }
 
 /// How to write `len` bytes in chunks of `size`: each chunk's range and whether it's written with
-/// response. Only the last chunk of a line longer than one chunk waits for a response.
+/// response. A line that fits in one chunk goes without; in a longer line, the chunk that brings
+/// the unanswered bytes to [`ACK_EVERY`] and the last chunk wait for a response.
 pub fn chunks(len: usize, size: usize) -> Vec<(Range<usize>, bool)> {
     let size = size.max(1);
     let multi = len > size;
+    let mut unanswered = 0;
     (0..len)
         .step_by(size)
         .map(|start| {
             let end = (start + size).min(len);
-            (start..end, multi && end == len)
+            unanswered += end - start;
+            let answer = multi && (end == len || unanswered >= ACK_EVERY);
+            if answer {
+                unanswered = 0;
+            }
+            (start..end, answer)
         })
         .collect()
 }
@@ -173,6 +236,30 @@ fn mtu_of(p: &Peripheral) -> Option<u16> {
     (mtu > btleplug::api::DEFAULT_MTU_SIZE).then_some(mtu)
 }
 
+/// Writes one chunk; a write the console refuses (it's short of buffers for a moment) is tried
+/// again after a short wait, up to [`WRITE_RETRIES`] times.
+async fn write_chunk(
+    p: &Peripheral,
+    c: &Characteristic,
+    data: &[u8],
+    kind: WriteType,
+) -> Result<(), String> {
+    let mut retry = 0;
+    loop {
+        match p.write(c, data, kind).await {
+            Ok(()) => return Ok(()),
+            Err(e) if retry < WRITE_RETRIES => {
+                retry += 1;
+                if retry == 1 {
+                    log::info!("Bluetooth: the console refused a write ({e}), trying again");
+                }
+                tokio::time::sleep(retry_wait(retry)).await;
+            }
+            Err(e) => return Err(format!("{e} (tried {} times)", retry + 1)),
+        }
+    }
+}
+
 async fn connect(adapter: &Adapter, p: Peripheral) -> Result<Link, String> {
     let address = p.address().to_string();
     tokio::time::timeout(CONNECT_TIMEOUT, p.connect())
@@ -241,16 +328,28 @@ async fn connect(adapter: &Adapter, p: Peripheral) -> Result<Link, String> {
 
     let writer_p = p.clone();
     let writer = tokio::spawn(async move {
+        let mut pacer = Pacer::new(RATE, BURST);
+        // an empty line first: half a line the console kept from a link that broke off
+        // mid-line would otherwise be glued to this link's first line (its hello)
+        if let Err(e) = write_chunk(&writer_p, &rx, b"\n", WriteType::WithoutResponse).await {
+            log::info!("Bluetooth write failed: {e}");
+            dead.notify_one();
+            return;
+        }
         while let Some(line) = out_rx.recv().await {
             let data = format!("{line}\n").into_bytes();
             let size = chunk_size(mtu_of(&writer_p));
             for (range, with_response) in chunks(data.len(), size) {
+                let wait = pacer.wait(range.len(), Instant::now());
+                if !wait.is_zero() {
+                    tokio::time::sleep(wait).await;
+                }
                 let kind = if with_response {
                     WriteType::WithResponse
                 } else {
                     WriteType::WithoutResponse
                 };
-                if let Err(e) = writer_p.write(&rx, &data[range], kind).await {
+                if let Err(e) = write_chunk(&writer_p, &rx, &data[range], kind).await {
                     log::info!("Bluetooth write failed: {e}");
                     dead.notify_one();
                     return;
@@ -296,22 +395,82 @@ mod tests {
             [(0..20, false), (20..40, false), (40..50, true)]
         );
         assert_eq!(chunks(1018, 509), [(0..509, false), (509..1018, true)]);
-        // an icon line (about 11 KB)
+        assert!(chunks(0, 20).is_empty());
+    }
+
+    #[test]
+    fn big_lines_wait_for_an_answer_every_2000_bytes() {
+        // 4 chunks of 509 bytes, then an answer
+        let plan = chunks(509 * 9, 509);
+        let answered: Vec<bool> = plan.iter().map(|(_, a)| *a).collect();
+        assert_eq!(
+            answered,
+            [false, false, false, true, false, false, false, true, true]
+        );
+        // an icon line (about 11 KB) and a big cover (about 44 KB)
         let icon = protocol::icon("abcd1234", &[0u8; 64 * 64 * 2])
             .unwrap()
             .len()
             + 1;
-        for size in [20, 509] {
-            let plan = chunks(icon, size);
-            assert_eq!(plan.len(), icon.div_ceil(size));
-            assert!(plan.iter().all(|(r, _)| r.len() <= size));
-            assert_eq!(plan.iter().map(|(r, _)| r.len()).sum::<usize>(), icon);
-            assert_eq!(plan.iter().filter(|(_, resp)| *resp).count(), 1);
-            assert!(plan.last().unwrap().1);
-            // back to back, nothing skipped
-            assert!(plan.windows(2).all(|w| w[0].0.end == w[1].0.start));
+        for len in [icon, 44_000] {
+            for size in [20, 182, 509] {
+                let plan = chunks(len, size);
+                assert_eq!(plan.len(), len.div_ceil(size));
+                assert!(plan.iter().all(|(r, _)| r.len() <= size));
+                assert_eq!(plan.iter().map(|(r, _)| r.len()).sum::<usize>(), len);
+                assert!(plan.last().unwrap().1);
+                // back to back, nothing skipped
+                assert!(plan.windows(2).all(|w| w[0].0.end == w[1].0.start));
+                // never more than ACK_EVERY bytes (rounded up to a chunk) without an answer
+                let mut unanswered = 0;
+                for (r, answer) in &plan {
+                    unanswered += r.len();
+                    assert!(unanswered < ACK_EVERY + size);
+                    if *answer {
+                        unanswered = 0;
+                    }
+                }
+            }
         }
-        assert!(chunks(0, 20).is_empty());
+    }
+
+    #[test]
+    fn pacer_lets_a_burst_through_then_holds_to_the_rate() {
+        let t0 = Instant::now();
+        let mut p = Pacer::new(24_000.0, 4096.0);
+        // short lines and the first 4 KB go at once
+        assert_eq!(p.wait(40, t0), Duration::ZERO);
+        assert_eq!(p.wait(509 * 7, t0), Duration::ZERO);
+        // then each 509 bytes waits about 21 ms
+        let w = p.wait(509, t0);
+        assert!(
+            w > Duration::from_millis(0) && w < Duration::from_millis(25),
+            "{w:?}"
+        );
+        let w2 = p.wait(509, t0);
+        assert!(w2 > w + Duration::from_millis(19), "{w2:?}");
+        // waiting as told keeps it at the rate: 44 KB in pieces takes about 44000/24000 s
+        let mut p = Pacer::new(24_000.0, 4096.0);
+        let mut now = t0;
+        for _ in 0..(44_000 / 509) {
+            now += p.wait(509, now);
+        }
+        let took = (now - t0).as_secs_f64();
+        let expect = (44_000.0 - 4096.0) / 24_000.0;
+        assert!((took - expect).abs() < 0.05, "{took}");
+        // a quiet while earns the burst back, no more
+        now += Duration::from_secs(10);
+        assert_eq!(p.wait(4096, now), Duration::ZERO);
+        assert!(p.wait(509, now) > Duration::ZERO);
+    }
+
+    #[test]
+    fn retries_wait_longer_each_time() {
+        assert_eq!(retry_wait(1), Duration::from_millis(100));
+        assert_eq!(retry_wait(2), Duration::from_millis(200));
+        assert_eq!(retry_wait(4), Duration::from_millis(800));
+        let total: Duration = (1..=WRITE_RETRIES).map(retry_wait).sum();
+        assert!(total <= Duration::from_secs(2));
     }
 
     #[test]

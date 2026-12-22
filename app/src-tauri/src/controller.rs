@@ -1201,6 +1201,9 @@ impl Controller {
                     "update" if self.console_info.get("update") != Some(&value) => {
                         log::info!("the console's update check: {value}")
                     }
+                    "ble" if self.console_info.get("ble") != Some(&value) => {
+                        log::info!("the console's Bluetooth: {value}")
+                    }
                     _ => {}
                 }
                 let old = self
