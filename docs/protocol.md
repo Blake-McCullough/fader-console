@@ -3,7 +3,7 @@
 Plain text, one message per line (`\n`), the same over USB and Bluetooth.
 
 - **USB:** either USB-C port on the ESP32-S3 board. The native USB port ignores the baud rate; the USB-serial port runs at **921600**.
-- **Bluetooth LE:** Nordic UART service. Write to `6E400002-…`, notifications come from `6E400003-…`; service `6E400001-B5A3-F393-E0A9-E50E24DCCA9E`. The console advertises as **Fader Console**.
+- **Bluetooth LE:** Nordic UART service. Write to `6E400002-…`, notifications come from `6E400003-…`; service `6E400001-B5A3-F393-E0A9-E50E24DCCA9E`. The console advertises as **Fader Console**. The console can't take writes as fast as a PC can send them: the app writes at most ~2 KB before one write *with* response, keeps to ~24 KB/s on average, tries a refused write again, and starts each connection with an empty line (so half a line left from an earlier connection isn't read as part of its first line). The console (0.4.9 and newer) never makes the Bluetooth stack wait: a write with no room is dropped and the line it fell in thrown away (`INFO ble` counts the bytes).
 
 Unknown messages are ignored in both directions. Fader / channel numbers start at 1.
 
@@ -66,7 +66,7 @@ answer `FWBEGIN`; the app then leaves updating to the console (`UPDATE`, over it
 | `PONG` | Reply to `PING`. |
 | `SENDALL` | The console has none of the channels, page, master or what's playing any more (it cleared them after 10 s of silence, or it restarted while the PC stayed connected, as on the USB-serial port) and the PC carried on without a new `HELLO`: send everything again. |
 | `SET <key> <value>` | A setting's value (reply to `GETSET` or `SET`). |
-| `INFO <key> <value>` | Read-only state, with `GETSET`: `wifi` (network name or `-`), `ip`, `ha` (`online`, `offline` or `off`), `main` (main screen size, e.g. `240x320`), `update` (the last update check's result, e.g. `Up to date (0.4.1)`; also sent after `UPDATE`), `reset` (why the console last started: `power on`, `reset button`, `restarted itself`, `crash`, `task watchdog`, `power dip (brownout)`, ...), `uptime` (seconds since), `heap` (memory left: internal RAM free and its largest piece, PSRAM free; TLS for the update check needs internal RAM), `temp` (the chip's temperature, °C). |
+| `INFO <key> <value>` | Read-only state, with `GETSET`: `wifi` (network name or `-`), `ip`, `ha` (`online`, `offline` or `off`), `main` (main screen size, e.g. `240x320`), `update` (the last update check's result, e.g. `Up to date (0.4.1)`; also sent after `UPDATE`), `reset` (why the console last started: `power on`, `reset button`, `restarted itself`, `crash`, `task watchdog`, `power dip (brownout)`, ...), `uptime` (seconds since), `heap` (memory left: internal RAM free and its largest piece, PSRAM free; TLS for the update check needs internal RAM), `temp` (the chip's temperature, °C), `ble` (`<n> bytes lost`: Bluetooth writes that had no room since the console started; 0.4.9 and newer). |
 | `SETEND` | End of the `GETSET` reply. |
 | `RESTART` | The setting just changed needs a restart; the console restarts in about a second. |
 | `AREA <id> <hidden 0\|1> <name…>` | A Home Assistant area with lights. |

@@ -31,11 +31,38 @@ static const uint32_t SILENT_MS = 10000;
 
 static BLEServer *server = nullptr;
 static BLECharacteristic *txChar = nullptr;
-static StreamBufferHandle_t bleIn = nullptr;
 static volatile bool bleConn = false;
 static volatile uint16_t bleConnId = 0, bleMtu = 23;
 static volatile bool pairing = false;
 static bool bleStarted = false;
+
+// What the PC writes waits here for the loop. The Bluetooth task must never wait for room: while
+// it waits, its few buffers fill up, and it refuses writes ("Insufficient Resources") or loses
+// them without a word. So the buffer is big (64 KB, in PSRAM), and a write that doesn't fit is
+// dropped, with the place it went missing noted: the line it fell in is thrown away rather than
+// read wrong. A new connection is noted the same way, so half a line left from the last one
+// isn't glued to the first line of the next.
+static const size_t BLE_IN_SIZE = 65536;
+static StreamBufferHandle_t bleIn = nullptr;
+static StaticStreamBuffer_t bleInStruct;
+static volatile uint32_t bleInBytes = 0;     // bytes put in so far (Bluetooth task)
+static uint32_t bleReadBytes = 0;            // bytes taken out so far (loop)
+static volatile uint32_t bleLostBytes = 0;   // bytes dropped since the console started
+static constexpr int MARKS = 16;
+static volatile uint32_t markAt[MARKS];      // the byte count where something happened
+static volatile bool markNew[MARKS];         // a new connection (else bytes went missing)
+static volatile int markHead = 0;            // written by the Bluetooth task
+static int markTail = 0;                     // read by the loop
+
+static void mark(bool newConnection) {       // Bluetooth task only
+  int last = (markHead + MARKS - 1) % MARKS;
+  if (markHead != markTail && markAt[last] == bleInBytes && markNew[last] == newConnection) return;
+  int n = (markHead + 1) % MARKS;
+  if (n == markTail) return;                 // 16 not yet read: the loop is far behind anyway
+  markAt[markHead] = bleInBytes;
+  markNew[markHead] = newConnection;
+  markHead = n;
+}
 
 static String addrToString(const uint8_t *a) {
   char s[18];
@@ -61,6 +88,7 @@ class ServerCb : public BLEServerCallbacks {
         return;
       }
     }
+    mark(true);
     bleConn = true;
   }
   void onDisconnect(BLEServer *, ble_gap_conn_desc *) override {
@@ -70,7 +98,7 @@ class ServerCb : public BLEServerCallbacks {
   }
   void onMtuChanged(BLEServer *, ble_gap_conn_desc *, uint16_t mtu) override { bleMtu = mtu; }
 #else
-  void onConnect(BLEServer *) override { bleConn = true; }
+  void onConnect(BLEServer *) override { mark(true); bleConn = true; }
   void onDisconnect(BLEServer *) override { bleConn = false; bleMtu = 23; BLEDevice::startAdvertising(); }
 #endif
 };
@@ -78,13 +106,21 @@ class ServerCb : public BLEServerCallbacks {
 class RxCb : public BLECharacteristicCallbacks {
   void onWrite(BLECharacteristic *c) override {
     String v = c->getValue();
-    if (v.length() && bleIn) xStreamBufferSend(bleIn, v.c_str(), v.length(), pdMS_TO_TICKS(20));
+    if (!v.length() || !bleIn) return;
+    size_t put = xStreamBufferSend(bleIn, v.c_str(), v.length(), 0);   // never wait (see above)
+    bleInBytes += put;
+    if (put < v.length()) {
+      bleLostBytes += v.length() - put;
+      mark(false);
+    }
   }
 };
 
 static void startBle() {
   if (bleStarted) return;
-  bleIn = xStreamBufferCreate(24576, 1);
+  uint8_t *store = (uint8_t *)ps_malloc(BLE_IN_SIZE + 1);
+  bleIn = store ? xStreamBufferCreateStatic(BLE_IN_SIZE, 1, store, &bleInStruct)
+                : xStreamBufferCreate(24576, 1);
   BLEDevice::init(DEVICE_NAME);
   BLEDevice::setMTU(517);
   server = BLEDevice::createServer();
@@ -101,6 +137,11 @@ static void startBle() {
   bleStarted = true;
 }
 
+// Notifications at least 3 ms apart: a burst (the settings list is ~40 lines) runs the Bluetooth
+// stack out of buffers, and the ones that don't fit are lost.
+static const uint32_t NOTIFY_GAP_US = 3000;
+static uint32_t lastNotify = 0;
+
 static void bleSend(const String &line) {
   if (!bleConn || !txChar) return;
   size_t chunk = max(20, (int)bleMtu - 3);
@@ -108,9 +149,11 @@ static void bleSend(const String &line) {
   size_t n = line.length();
   for (size_t off = 0; off < n; off += chunk) {
     size_t len = min(chunk, n - off);
+    uint32_t since = micros() - lastNotify;
+    if (since < NOTIFY_GAP_US) delay((NOTIFY_GAP_US - since + 999) / 1000);
     txChar->setValue((uint8_t *)(p + off), len);
     txChar->notify();
-    if (n > chunk) delay(3);
+    lastNotify = micros();
   }
 }
 
@@ -164,7 +207,16 @@ void poll() {
     uint8_t tmp[256];
     size_t n;
     while ((n = xStreamBufferReceive(bleIn, tmp, sizeof tmp, 0)) > 0)
-      for (size_t i = 0; i < n; i++) feed(lbBle, tmp[i], LINK_BLE);
+      for (size_t i = 0; i < n; i++) {
+        // reached a place noted by the Bluetooth task (a mark at or before this byte)
+        while (markTail != markHead && (int32_t)(markAt[markTail] - bleReadBytes) <= 0) {
+          if (markNew[markTail]) { lbBle.len = 0; lbBle.overflow = false; }   // new connection: start clean
+          else lbBle.overflow = true;          // bytes went missing: throw this line away
+          markTail = (markTail + 1) % MARKS;
+        }
+        feed(lbBle, tmp[i], LINK_BLE);
+        bleReadBytes++;
+      }
   }
   if (active == LINK_BLE && !bleConn) active = LINK_NONE;
 }
@@ -197,6 +249,7 @@ bool onUsb() { return active == LINK_USB || active == LINK_UART; }
 bool connected() { return active != LINK_NONE && millis() - lastRx < SILENT_MS; }
 bool usbActive() { return connected() && (active == LINK_USB || active == LINK_UART); }
 bool bleConnected() { return bleConn; }
+uint32_t bleLost() { return bleLostBytes; }
 
 void setBleEnabled(bool on) {
   settings.bleEnabled = on;
